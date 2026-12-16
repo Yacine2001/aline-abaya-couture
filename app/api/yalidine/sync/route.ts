@@ -163,104 +163,159 @@ function entries(data: unknown): [string | null, Record<string, unknown>][] {
   return [];
 }
 
-/** Numeric field helper for Yalidine fee payloads. */
-function toNumber(value: unknown): number | null {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
+type FeesParseShape = 'keyed' | 'data-array' | 'array' | 'single' | 'empty';
 
-/** Midpoint of a numeric list — used for per_commune fee fallbacks; null when empty. */
-function median(values: number[]): number | null {
+type FeesParseResult = {
+  fees: Map<number, FeeEntry>;
+  communes: Map<number, FeesCommuneEntry[]>;
+  shape: FeesParseShape;
+  rawSample: string[];
+  seen: number;
+  noPrice: number;
+  skippedNoId: number;
+};
+
+/** Most frequent positive value (ties resolved to the smallest), null when empty. */
+function modeOrMin(values: number[]): number | null {
   if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 !== 0 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-}
-
-/** Numeric express_home / express_desk values from a per_commune array or id-keyed object. */
-function communeFeeValues(perCommune: unknown, field: 'express_home' | 'express_desk'): number[] {
-  const list = Array.isArray(perCommune)
-    ? perCommune
-    : perCommune && typeof perCommune === 'object'
-      ? Object.values(perCommune as Record<string, unknown>)
-      : [];
-  return list
-    .map((entry) => (entry && typeof entry === 'object' ? toNumber((entry as Record<string, unknown>)[field]) : null))
-    .filter((n): n is number => n != null);
-}
-
-/**
- * Per-wilaya tariff extraction for /v1/fees/:
- * top-level express_home/home_fee + express_desk/desk_fee, falling back to the
- * median of the per_commune fees when the wilaya-level field is null.
- */
-function extractFees(rec: Record<string, unknown>): FeeEntry {
-  let home = toNumber(rec.express_home) ?? toNumber(rec.home_fee);
-  let desk = toNumber(rec.express_desk) ?? toNumber(rec.desk_fee);
-  if (home == null) home = median(communeFeeValues(rec.per_commune, 'express_home'));
-  if (desk == null) desk = median(communeFeeValues(rec.per_commune, 'express_desk'));
-  return { home, desk };
-}
-
-/**
- * Commune entries embedded in a /v1/fees/ wilaya record's `per_commune`,
- * extracted in the SAME pass as the tariffs (the single-call path):
- * `{ id: commune_id, name: commune_name, home_fee: express_home, desk_fee: express_desk }`.
- */
-function communesFromPerCommune(perCommune: unknown): FeesCommuneEntry[] {
-  const pairs: [string | null, Record<string, unknown>][] = Array.isArray(perCommune)
-    ? perCommune.filter((v): v is Record<string, unknown> => !!v && typeof v === 'object').map((v) => [null, v])
-    : perCommune && typeof perCommune === 'object'
-      ? Object.entries(perCommune).filter(([, v]) => !!v && typeof v === 'object') as [string, Record<string, unknown>][]
-      : [];
-  const out: FeesCommuneEntry[] = [];
-  for (const [key, e] of pairs) {
-    const rawName = e.commune_name ?? e.name;
-    const name = typeof rawName === 'string' ? rawName.trim() : '';
-    const rawId = e.commune_id ?? e.id ?? key;
-    const id = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null;
-    if (id == null || String(id).trim() === '' || !name) continue;
-    out.push({
-      id,
-      name,
-      home_fee: toNumber(e.express_home ?? e.home_fee),
-      desk_fee: toNumber(e.express_desk ?? e.desk_fee),
-    });
-  }
-  return out;
-}
-
-/**
- * Walks a /v1/fees/ payload into a wilaya_id → fees map (and, when `per_commune`
- * is present, a wilaya_id → communes map). Accepts an array of wilaya objects,
- * an object keyed by wilaya id, a paginated `{ data: [...] }` envelope, or a
- * single wilaya object.
- */
-function collectFees(data: unknown, outFees: Map<number, FeeEntry>, outCommunes?: Map<number, FeesCommuneEntry[]>, keyHint?: number): void {
-  if (!data || typeof data !== 'object') return;
-  if (Array.isArray(data)) {
-    data.forEach((item) => collectFees(item, outFees, outCommunes));
-    return;
-  }
-  const rec = data as Record<string, unknown>;
-  const looksLikeWilaya =
-    'wilaya_id' in rec || 'express_home' in rec || 'express_desk' in rec ||
-    'home_fee' in rec || 'desk_fee' in rec || 'per_commune' in rec;
-  if (looksLikeWilaya) {
-    const id = Number(rec.wilaya_id ?? keyHint);
-    if (Number.isFinite(id) && id >= WILAYA_MIN && id <= WILAYA_MAX) {
-      outFees.set(id, extractFees(rec));
-      if (outCommunes && rec.per_commune != null) {
-        const list = communesFromPerCommune(rec.per_commune);
-        if (list.length > 0) outCommunes.set(id, list);
-      }
+  const counts = new Map<number, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  let best: number | null = null;
+  let bestCount = 0;
+  counts.forEach((c, v) => {
+    if (c > bestCount || (best !== null && c === bestCount && v < best)) {
+      best = v;
+      bestCount = c;
     }
-    return;
+  });
+  return best;
+}
+
+/** Push finite values > 0 — the only prices we trust from Yalidine. */
+function collectPositive(out: number[], ...values: unknown[]): void {
+  for (const v of values) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) out.push(n);
   }
-  for (const [k, child] of Object.entries(rec)) {
-    const parsedKey = Number(k);
-    collectFees(child, outFees, outCommunes, Number.isFinite(parsedKey) ? parsedKey : undefined);
+}
+
+/** Destination wilaya id from `wilaya_id` or `to_wilaya_id`, range-checked 1..58. */
+function wilayaIdOf(rec: Record<string, unknown>): number | null {
+  const id = Number(rec.wilaya_id ?? rec.to_wilaya_id);
+  return Number.isFinite(id) && id >= WILAYA_MIN && id <= WILAYA_MAX ? id : null;
+}
+
+function looksLikeWilayaRecord(rec: Record<string, unknown>): boolean {
+  return 'wilaya_id' in rec || 'to_wilaya_id' in rec || 'per_commune' in rec ||
+    'express_home' in rec || 'home_fee' in rec || 'express_desk' in rec || 'desk_fee' in rec;
+}
+
+/**
+ * Normalises every /v1/fees/ shape — an object keyed by destination wilaya id
+ * (`"1"`..`"58"`), a `{ data: [...] }` envelope, a plain array of wilaya objects
+ * (each with `wilaya_id` or `to_wilaya_id`), or a single wilaya object — then,
+ * for each destination wilaya:
+ *   const communesList = Array.isArray(w.per_commune) ? w.per_commune : Object.values(w.per_commune || {});
+ * - home = most frequent (mode, ties → smallest) positive value among the
+ *   communes' express_home plus w.express_home / w.home_fee
+ * - desk = same over express_desk plus w.express_desk / w.desk_fee
+ * - communes = [{ id: commune_id, name: commune_name, home_fee, desk_fee }]
+ * Never invents a price: unparsed wilayas stay null so the caller keeps the
+ * existing database values instead of falling back to a hardcoded default.
+ */
+function parseFeesPayload(payload: unknown): FeesParseResult {
+  const result: FeesParseResult = {
+    fees: new Map(),
+    communes: new Map(),
+    shape: 'empty',
+    rawSample: [],
+    seen: 0,
+    noPrice: 0,
+    skippedNoId: 0,
+  };
+
+  let pairs: [number | null, Record<string, unknown>][] = [];
+  if (Array.isArray(payload)) {
+    result.shape = 'array';
+    pairs = payload
+      .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+      .map((rec): [number | null, Record<string, unknown>] => [wilayaIdOf(rec), rec]);
+  } else if (payload && typeof payload === 'object') {
+    const root = payload as Record<string, unknown>;
+    if (Array.isArray(root.data)) {
+      result.shape = 'data-array';
+      pairs = root.data
+        .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+        .map((rec): [number | null, Record<string, unknown>] => [wilayaIdOf(rec), rec]);
+    } else if (root.data && typeof root.data === 'object') {
+      // Nested envelope ({ data: { "1": {…}, … } }) → recurse into it.
+      return parseFeesPayload(root.data);
+    } else if (looksLikeWilayaRecord(root)) {
+      result.shape = 'single';
+      pairs = [[wilayaIdOf(root), root]];
+    } else {
+      result.shape = 'keyed';
+      pairs = Object.entries(root)
+        .filter(([, v]) => !!v && typeof v === 'object')
+        .map(([k, v]): [number | null, Record<string, unknown>] => [
+          wilayaIdOf(v as Record<string, unknown>) ?? (Number.isInteger(Number(k)) ? Number(k) : null),
+          v as Record<string, unknown>,
+        ])
+        .filter(([id]) => id != null);
+    }
   }
+  if (pairs.length === 0) result.shape = 'empty';
+  if (pairs.length > 0) result.rawSample = Object.keys(pairs[0][1]);
+
+  for (const [pairId, rec] of pairs) {
+    const id = pairId ?? wilayaIdOf(rec);
+    if (id == null || id < WILAYA_MIN || id > WILAYA_MAX) {
+      result.skippedNoId += 1;
+      continue;
+    }
+    result.seen += 1;
+
+    const per = rec.per_commune;
+    const communesList: unknown[] = Array.isArray(per)
+      ? per
+      : Object.values(((per && typeof per === 'object') ? per : {}) as Record<string, unknown>);
+
+    const homeValues: number[] = [];
+    const deskValues: number[] = [];
+    for (const c of communesList) {
+      if (!c || typeof c !== 'object') continue;
+      const cr = c as Record<string, unknown>;
+      collectPositive(homeValues, cr.express_home);
+      collectPositive(deskValues, cr.express_desk);
+    }
+    collectPositive(homeValues, rec.express_home, rec.home_fee);
+    collectPositive(deskValues, rec.express_desk, rec.desk_fee);
+
+    const home = modeOrMin(homeValues);
+    const desk = modeOrMin(deskValues);
+    if (home == null && desk == null) result.noPrice += 1;
+    result.fees.set(id, { home, desk });
+
+    const list: FeesCommuneEntry[] = [];
+    for (const c of communesList) {
+      if (!c || typeof c !== 'object') continue;
+      const cr = c as Record<string, unknown>;
+      const rawName = cr.commune_name ?? cr.name;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      const rawId = cr.commune_id ?? cr.id;
+      const communeId = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null;
+      if (communeId == null || String(communeId).trim() === '' || !name) continue;
+      list.push({
+        id: communeId,
+        name,
+        home_fee: Number(cr.express_home) || null,
+        desk_fee: Number(cr.express_desk) || null,
+      });
+    }
+    if (list.length > 0) result.communes.set(id, list);
+  }
+
+  return result;
 }
 
 /**
@@ -304,7 +359,7 @@ export async function POST(request: Request) {
   const selectRates = async () => {
     const { data, error } = await supabase
       .from('shipping_rates')
-      .select('wilaya_code, wilaya_id, home_fee_dzd, stopdesk_fee_dzd, communes, stopdesks')
+      .select('wilaya_code, wilaya_id, home_price_dzd, desk_price_dzd, home_fee_dzd, stopdesk_fee_dzd, communes, stopdesks')
       .order('wilaya_code');
     if (error) throw new SyncDbError(error.message);
     return data ?? [];
@@ -341,33 +396,61 @@ export async function POST(request: Request) {
       throw new Error(`Yalidine fees request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
     }
 
-    const fees = new Map<number, FeeEntry>();
-    const feesCommunes = new Map<number, FeesCommuneEntry[]>();
-    if (payload) collectFees(payload, fees, feesCommunes);
-
+    const parsed = parseFeesPayload(payload);
     const rates = await selectRates();
-    const rows = rates.map((r) => {
-      const wid = Number(r.wilaya_id ?? r.wilaya_code);
-      const fee = fees.get(wid);
-      const communeList = feesCommunes.get(wid);
-      return {
-        wilaya_code: r.wilaya_code,
-        home_fee_dzd: fee?.home != null ? fee.home : Number(r.home_fee_dzd) || 0,
-        stopdesk_fee_dzd: fee?.desk != null ? fee.desk : Number(r.stopdesk_fee_dzd) || 0,
-        // per_commune extracted in the same pass — only replaced when present.
-        communes: communeList && communeList.length > 0 ? communeList : ((r.communes as unknown[]) ?? []),
-      };
-    });
-    await upsertRows(rows);
 
-    const communesExtracted = Array.from(feesCommunes.values()).reduce((sum, list) => sum + list.length, 0);
-    return {
+    // Split rows: wilayas with a parsed contract price get ALL FOUR fee columns
+    // written together; wilayas without one skip the fee columns entirely (their
+    // existing Supabase values are kept — no hardcoded 800/500 fallback).
+    const feeRows: Record<string, unknown>[] = [];
+    const communesOnlyRows: Record<string, unknown>[] = [];
+    for (const r of rates) {
+      const wid = Number(r.wilaya_id ?? r.wilaya_code);
+      const fee = parsed.fees.get(wid);
+      const communeList = parsed.communes.get(wid);
+      const communesValue: unknown[] = communeList && communeList.length > 0 ? communeList : ((r.communes as unknown[]) ?? []);
+
+      if (fee && (fee.home != null || fee.desk != null)) {
+        feeRows.push({
+          wilaya_code: r.wilaya_code,
+          home_price_dzd: fee.home ?? (r.home_price_dzd != null ? Number(r.home_price_dzd) : null),
+          desk_price_dzd: fee.desk ?? (r.desk_price_dzd != null ? Number(r.desk_price_dzd) : null),
+          home_fee_dzd: fee.home ?? (r.home_fee_dzd != null ? Number(r.home_fee_dzd) : null),
+          stopdesk_fee_dzd: fee.desk ?? (r.stopdesk_fee_dzd != null ? Number(r.stopdesk_fee_dzd) : null),
+          communes: communesValue,
+        });
+      } else if (communeList && communeList.length > 0) {
+        // No parsed price → fee columns untouched; only refresh the commune list.
+        communesOnlyRows.push({ wilaya_code: r.wilaya_code, communes: communesValue });
+      }
+    }
+
+    if (feeRows.length > 0) await upsertRows(feeRows);
+    if (communesOnlyRows.length > 0) await upsertRows(communesOnlyRows);
+
+    const communesExtracted = Array.from(parsed.communes.values()).reduce((sum, list) => sum + list.length, 0);
+    const response: Record<string, unknown> = {
       step: 'fees',
-      wilayas_synced: rows.length,
-      fees_synced: fees.size,
+      wilayas_synced: rates.length,
+      fees_synced: parsed.fees.size,
+      updated_count: feeRows.length,
       communes_extracted: communesExtracted,
       communes_synced: communesExtracted,
     };
+    if (feeRows.length === 0) {
+      // Nothing was priced → hand the debugger the exact reason + a raw sample.
+      const warnings: string[] = [];
+      if (parsed.shape === 'empty') {
+        warnings.push('Réponse /v1/fees/ vide ou non reconnue — aucun tarif à extraire, tarifs existants conservés.');
+      } else {
+        warnings.push(`Aucun tarif positif parsé depuis /v1/fees/ (shape: ${parsed.shape}) — colonnes de tarifs existantes conservées.`);
+      }
+      if (parsed.seen > 0 && parsed.noPrice > 0) warnings.push(`${parsed.noPrice}/${parsed.seen} wilaya(s) sans valeur > 0 dans express_home/express_desk.`);
+      if (parsed.skippedNoId > 0) warnings.push(`${parsed.skippedNoId} entrée(s) sans wilaya_id / to_wilaya_id valide.`);
+      response.warnings = warnings;
+      response.raw_sample = parsed.rawSample;
+    }
+    return response;
   };
 
   /**
