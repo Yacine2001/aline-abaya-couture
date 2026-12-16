@@ -18,7 +18,9 @@ type Product = {
 };
 type CartLine = { productId: string; variantId: string; size: string; qty: number };
 type Category = { id: string; slug: string; fr: string; ar: string };
-type Rate = { code: string; fr: string; ar: string; home: number; desk: number; active: boolean };
+type Desk = { center_id: string; name_fr: string; name_ar: string; commune_name: string };
+type Rate = { id: number; code: string; fr: string; ar: string; home: number; desk: number; active: boolean; stopdesks: Desk[] };
+type CourierSettings = { free_shipping_threshold_dzd: number | null };
 type BannerRow = { id: string; image: string; title: string; titleAr: string; sub: string; subAr: string; slug: string };
 type OrderLine = { product_id: string; title_fr: string; title_ar: string; quantity: number; unit_price_dzd: number; size: string; color_fr: string; color_ar: string };
 type Review = { id: string; product_id: string; author_name: string; rating: number; comment: string; created_at: string };
@@ -38,6 +40,9 @@ const copy = {
     size: 'Choisir votre taille', color: 'Couleur', order: 'Commande & livraison',
     fullName: 'Nom et prénom', phone: 'Téléphone mobile', wilaya: 'Wilaya', commune: 'Commune',
     home: 'À domicile', desk: 'Stop desk', shipping: 'Livraison', subtotal: 'Sous-total',
+    homeCard: 'Livraison à domicile', deskCard: 'Stop Desk (Bureau)', address: 'Adresse précise',
+    chooseDesk: 'Choisir un bureau…', freeShip: 'Livraison gratuite', noDesk: 'Aucun bureau',
+    bureau: 'Bureau / Stop Desk', deskPickup: 'Retrait au bureau',
     total: 'Total à payer', deliveryInfo: 'Paiement à la livraison · Confirmation par téléphone',
     placeOrder: 'Commander maintenant', viaWhatsApp: 'Commander via WhatsApp',
     addToCart: 'Ajouter au panier',
@@ -72,6 +77,9 @@ const copy = {
     size: 'اختاري المقاس', color: 'اللون', order: 'الطلب والتوصيل', fullName: 'الاسم واللقب',
     phone: 'رقم الهاتف', wilaya: 'الولاية', commune: 'البلدية', home: 'إلى المنزل',
     desk: 'مكتب التوصيل', shipping: 'التوصيل', subtotal: 'المجموع الفرعي',
+    homeCard: 'توصيل للمنزل', deskCard: 'مكتب التوصيل', address: 'العنوان الكامل',
+    chooseDesk: 'اختر المكتب…', freeShip: 'التوصيل مجاني', noDesk: 'لا يوجد مكتب',
+    bureau: 'المكتب / مكتب التوصيل', deskPickup: 'الاستلام من المكتب',
     total: 'المجموع للدفع', deliveryInfo: 'الدفع عند الاستلام · تأكيد عبر الهاتف',
     placeOrder: 'أكدي الطلب الآن', viaWhatsApp: 'الطلب عبر واتساب', addToCart: 'أضيفي إلى السلة',
     orderOk: 'تم تسجيل طلبك بنجاح. سيتصل بك فريقنا لتأكيده.',
@@ -165,42 +173,61 @@ function localReviews(productId: string): Review[] {
   } catch { return []; }
 }
 
-function CodForm({ subtotal, lang, t, items, rates, compact = false }: { subtotal: number; lang: Lang; t: Copy; items: OrderLine[]; rates: Rate[]; compact?: boolean }) {
+function CodForm({ subtotal, lang, t, items, rates, settings, compact = false }: { subtotal: number; lang: Lang; t: Copy; items: OrderLine[]; rates: Rate[]; settings: CourierSettings | null; compact?: boolean }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const activeRates = rates.filter((item) => item.active);
-  const [wilayaCode, setWilayaCode] = useState('16');
+  const [wilayaId, setWilayaId] = useState('16');
   const [commune, setCommune] = useState('');
-  const [deliveryType, setDeliveryType] = useState<'home' | 'desk'>('home');
+  const [address, setAddress] = useState('');
+  const [deliveryType, setDeliveryType] = useState<'home' | 'stopdesk'>('home');
+  const [stopdeskId, setStopdeskId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [orderNumber, setOrderNumber] = useState<number | null>(null);
-  const activeWilaya = activeRates.find((item) => item.code === wilayaCode) ?? activeRates[0];
-  const shipping = activeWilaya ? (deliveryType === 'home' ? activeWilaya.home : activeWilaya.desk) : 0;
+  const activeWilaya = activeRates.find((item) => String(item.id) === wilayaId) ?? activeRates[0];
+  const desks = activeWilaya?.stopdesks ?? [];
+  const deskAvailable = desks.length > 0;
+  const selectedDesk = desks.find((d) => d.center_id === stopdeskId) ?? null;
+  const freeShipping = settings?.free_shipping_threshold_dzd != null && subtotal >= settings.free_shipping_threshold_dzd;
+  const shipping = freeShipping ? 0 : (activeWilaya ? (deliveryType === 'home' ? activeWilaya.home : activeWilaya.desk) : 0);
   const field = 'w-full rounded-xl border border-[#2E2E2E] bg-[#0F0F0F] px-3.5 py-3 text-[13px] text-[#FAF8F5] placeholder:text-[#6E6A63] transition focus:border-[#D4AF37]';
   const submit = async (whatsapp: boolean) => {
     setError('');
-    if (!name.trim() || !phone.trim() || !commune.trim()) { setError(t.required); return; }
+    if (!name.trim() || !phone.trim()) { setError(t.required); return; }
     const normalized = phone.replace(/[\s.-]/g, '');
     if (!/^0[567]\d{8}$/.test(normalized)) { setError(t.phoneError); return; }
     if (!activeWilaya) { setError(lang === 'ar' ? 'لا توجد ولاية مفعّلة للتوصيل حاليًا.' : 'Aucun tarif de livraison actif. Contactez la boutique.'); return; }
+    if (deliveryType === 'home' && (!commune.trim() || !address.trim())) { setError(t.required); return; }
+    if (deliveryType === 'stopdesk' && !selectedDesk) { setError(t.required); return; }
     const client = createSupabaseBrowserClient();
     if (!client) { setError(lang === 'ar' ? 'إعدادات المتجر غير مكتملة.' : 'Configuration Supabase manquante.'); return; }
     const popup = whatsapp ? window.open('', '_blank') : null;
     setBusy(true);
     const { data, error: insertError } = await client.rpc('create_public_order', {
-      p_customer_name: name.trim(), p_phone: normalized, p_wilaya_code: Number(activeWilaya.code),
-      p_commune: commune.trim(), p_delivery_type: deliveryType, p_items: items,
-      p_subtotal_dzd: subtotal, p_shipping_dzd: shipping, p_total_dzd: subtotal + shipping,
+      p_customer_name: name.trim(),
+      p_phone: normalized,
+      p_wilaya_id: Number(activeWilaya.id),
+      p_delivery_type: deliveryType,
+      p_commune: deliveryType === 'home' ? commune.trim() : (selectedDesk?.commune_name ?? commune.trim()),
+      p_address: deliveryType === 'home' ? address.trim() : null,
+      p_stopdesk_id: deliveryType === 'stopdesk' ? stopdeskId : null,
+      p_stopdesk_name: deliveryType === 'stopdesk' ? (lang === 'ar' ? selectedDesk!.name_ar : selectedDesk!.name_fr) : null,
+      p_items: items,
+      p_notes: '',
     });
     setBusy(false);
-    if (insertError || data == null || !Number.isFinite(Number(data))) {
+    const result = (insertError ? null : data) as { order_number?: number | string } | null;
+    const generatedOrderNumber = result?.order_number != null ? Number(result.order_number) : NaN;
+    if (insertError || !Number.isFinite(generatedOrderNumber)) {
       popup?.close(); setError(insertError?.message ?? (lang === 'ar' ? 'تعذر تسجيل الطلب.' : 'Impossible d’enregistrer la commande.')); return;
     }
-    const generatedOrderNumber = Number(data);
     if (whatsapp) {
       const itemLines = items.map((item) => `${item.quantity} × ${lang === 'ar' ? item.title_ar : item.title_fr} · ${formatDzd(item.unit_price_dzd)}`).join('\n');
-      const text = `Commande #${generatedOrderNumber}\n${itemLines}\n${t.fullName}: ${name}\n${t.phone}: ${normalized}\n${t.wilaya}: ${lang === 'ar' ? activeWilaya.ar : activeWilaya.fr}, ${commune}\n${deliveryType === 'home' ? t.home : t.desk}\n${t.total}: ${formatDzd(subtotal + shipping)}`;
+      const place = deliveryType === 'home'
+        ? `${commune} · ${address}`
+        : `${lang === 'ar' ? (selectedDesk?.name_ar ?? '') : (selectedDesk?.name_fr ?? '')} · ${selectedDesk?.commune_name ?? ''}`;
+      const text = `Commande #${generatedOrderNumber}\n${itemLines}\n${t.fullName}: ${name}\n${t.phone}: ${normalized}\n${t.wilaya}: ${lang === 'ar' ? activeWilaya.ar : activeWilaya.fr}, ${place}\n${deliveryType === 'home' ? t.homeCard : t.deskCard}\n${t.total}: ${formatDzd(subtotal + shipping, lang)}`;
       if (popup) popup.location.href = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
     }
     setOrderNumber(generatedOrderNumber);
@@ -210,16 +237,29 @@ function CodForm({ subtotal, lang, t, items, rates, compact = false }: { subtota
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.fullName}</span><input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder={t.fullName} autoComplete="name" /></label>
         <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.phone}</span><input className={field} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="05 / 06 / 07 XX XX XX" inputMode="tel" autoComplete="tel" /></label>
-        <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.wilaya}</span><span className="relative block"><select className={`${field} appearance-none`} value={activeWilaya?.code ?? ''} onChange={(e) => setWilayaCode(e.target.value)}>{activeRates.map((w) => <option key={w.code} value={w.code}>{w.code.padStart(2, '0')} — {lang === 'ar' ? w.ar : w.fr}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span></label>
-        <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.commune}</span><input className={field} value={commune} onChange={(e) => setCommune(e.target.value)} placeholder={t.commune} autoComplete="address-level2" /></label>
+        <label className="block sm:col-span-2"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.wilaya}</span><span className="relative block"><select className={`${field} appearance-none`} value={String(activeWilaya?.id ?? '')} onChange={(e) => { const next = e.target.value; setWilayaId(next); setStopdeskId(''); const nextRate = activeRates.find((w) => String(w.id) === next); if (!nextRate || nextRate.stopdesks.length === 0) { setDeliveryType('home'); setCommune(''); } }}>{activeRates.map((w) => <option key={w.id} value={w.id}>{w.code.padStart(2, '0')} — {lang === 'ar' ? w.ar : w.fr}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span></label>
       </div>
-      <div className="grid grid-cols-2 rounded-xl border border-[#2E2E2E] bg-[#0F0F0F] p-1">
-        <button type="button" onClick={() => setDeliveryType('home')} className={`flex items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-[12px] font-semibold transition ${deliveryType === 'home' ? 'bg-[#D4AF37] text-[#0B0B0B]' : 'text-[#9A948A]'}`}><Truck size={15} />{t.home}</button>
-        <button type="button" onClick={() => setDeliveryType('desk')} className={`flex items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-[12px] font-semibold transition ${deliveryType === 'desk' ? 'bg-[#D4AF37] text-[#0B0B0B]' : 'text-[#9A948A]'}`}><ShoppingBag size={14} />{t.desk}</button>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <button type="button" onClick={() => setDeliveryType('home')} className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-start transition ${deliveryType === 'home' ? 'border-[#D4AF37] bg-[#D4AF37]/10' : 'border-[#2E2E2E] bg-[#0F0F0F] hover:border-[#D4AF37]/40'}`}>
+          <span className="flex items-center gap-2.5"><Truck size={17} className={deliveryType === 'home' ? 'text-[#D4AF37]' : 'text-[#9A948A]'} /><span><span className="block text-[12px] font-semibold text-[#FAF8F5]">{t.homeCard}</span><span className="mt-0.5 block text-[10px] text-[#9A948A]">{t.cod}</span></span></span>
+          <Price className={`shrink-0 text-[13px] font-bold ${freeShipping ? 'text-[#6FD39A]' : 'text-[#D4AF37]'}`}>{formatDzd(freeShipping ? 0 : (activeWilaya?.home ?? 0), lang)}</Price>
+        </button>
+        <button type="button" disabled={!deskAvailable} onClick={() => { if (!deskAvailable) return; setDeliveryType('stopdesk'); setStopdeskId(''); setCommune(''); }} className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-start transition ${!deskAvailable ? 'cursor-not-allowed border-[#2E2E2E] bg-[#0F0F0F] opacity-55' : deliveryType === 'stopdesk' ? 'border-[#D4AF37] bg-[#D4AF37]/10' : 'border-[#2E2E2E] bg-[#0F0F0F] hover:border-[#D4AF37]/40'}`}>
+          <span className="flex items-center gap-2.5"><ShoppingBag size={17} className={deliveryType === 'stopdesk' && deskAvailable ? 'text-[#D4AF37]' : 'text-[#9A948A]'} /><span><span className={`block text-[12px] font-semibold ${deskAvailable ? 'text-[#FAF8F5]' : 'text-[#6E6A63]'}`}>{t.deskCard}</span><span className="mt-0.5 block text-[10px] text-[#9A948A]">{deskAvailable ? t.deskPickup : t.noDesk}</span></span></span>
+          {deskAvailable ? <Price className={`shrink-0 text-[13px] font-bold ${freeShipping ? 'text-[#6FD39A]' : 'text-[#D4AF37]'}`}>{formatDzd(freeShipping ? 0 : (activeWilaya?.desk ?? 0), lang)}</Price> : null}
+        </button>
       </div>
+      {deliveryType === 'home' ? (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.commune}</span><input className={field} value={commune} onChange={(e) => setCommune(e.target.value)} placeholder={t.commune} autoComplete="address-level2" /></label>
+          <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.address} *</span><input className={field} value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t.address} autoComplete="street-address" /></label>
+        </div>
+      ) : (
+        <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.bureau} *</span><span className="relative block"><select className={`${field} appearance-none`} value={stopdeskId} onChange={(e) => { setStopdeskId(e.target.value); const d = desks.find((x) => x.center_id === e.target.value); setCommune(d?.commune_name ?? ''); }}><option value="">{t.chooseDesk}</option>{desks.map((d) => <option key={d.center_id} value={d.center_id}>{lang === 'ar' ? d.name_ar : d.name_fr} · {d.commune_name}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span></label>
+      )}
       <div className="rounded-xl border border-[#2A2A2A] bg-[#161616] px-4 py-3.5 text-[12px]">
         <div className="flex items-center justify-between py-1 text-[#9A948A]"><span>{t.subtotal}</span><Price className="font-bold text-[#FAF8F5]">{formatDzd(subtotal, lang)}</Price></div>
-        <div className="flex items-center justify-between py-1 text-[#9A948A]"><span>{t.shipping} · {activeWilaya ? (lang === 'ar' ? activeWilaya.ar : activeWilaya.fr) : '—'}</span><Price className="font-bold text-[#FAF8F5]">{formatDzd(shipping, lang)}</Price></div>
+        <div className="flex items-center justify-between py-1 text-[#9A948A]"><span>{t.shipping} · {activeWilaya ? (lang === 'ar' ? activeWilaya.ar : activeWilaya.fr) : '—'}</span><Price className="font-bold text-[#FAF8F5]">{freeShipping ? `${formatDzd(0, lang)} (${t.freeShip})` : formatDzd(shipping, lang)}</Price></div>
         <div className="mt-2 flex items-center justify-between border-t border-[#2E2E2E] pt-3 text-[13px] font-bold text-[#FAF8F5]"><span>{t.total}</span><Price className="text-[15px] text-[#D4AF37]">{formatDzd(subtotal + shipping, lang)}</Price></div>
       </div>
       <p className="flex items-center gap-1.5 text-[10px] text-[#9A948A]"><ShieldCheck size={13} className="text-[#D4AF37]" />{t.deliveryInfo}</p>
@@ -439,6 +479,7 @@ export default function Storefront() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [rates, setRates] = useState<Rate[]>([]);
+  const [courier, setCourier] = useState<CourierSettings | null>(null);
   const [banners, setBanners] = useState<BannerRow[]>([]);
   const [storeLoading, setStoreLoading] = useState(true);
   const [storeError, setStoreError] = useState('');
@@ -457,14 +498,15 @@ export default function Storefront() {
     const load = async () => {
       const client = createSupabaseBrowserClient();
       if (!client) { setStoreError(lang === 'ar' ? 'إعدادات Supabase غير موجودة. أضف عنوان المشروع ومفتاح anon.' : 'Configuration Supabase absente. Ajoutez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY.'); setStoreLoading(false); return; }
-      const [productRes, categoryRes, bannerRes, rateRes] = await Promise.all([
+      const [productRes, categoryRes, bannerRes, rateRes, settingsRes] = await Promise.all([
         client.from('products').select('*').eq('in_stock', true).order('created_at', { ascending: false }),
         client.from('categories').select('id,name_fr,name_ar,slug,sort_order,is_active').eq('is_active', true).order('sort_order'),
         client.from('banners').select('id,image_url,title_fr,title_ar,subtitle_fr,subtitle_ar,link_url,is_active').eq('is_active', true),
         client.from('shipping_rates').select('*').eq('is_active', true).order('wilaya_code'),
+        client.from('courier_settings').select('free_shipping_threshold_dzd').eq('id', 1).maybeSingle(),
       ]);
       if (cancelled) return;
-      const failure = productRes.error || categoryRes.error || bannerRes.error || rateRes.error;
+      const failure = productRes.error || categoryRes.error || bannerRes.error || rateRes.error || settingsRes.error;
       if (failure) setStoreError(failure.message);
       setCategories((categoryRes.data ?? []).map((c:any)=>({id:c.id,slug:c.slug,fr:c.name_fr,ar:c.name_ar})));
       setProducts((productRes.data ?? []).map((row:any)=>{
@@ -475,7 +517,17 @@ export default function Storefront() {
         return {id:row.id,title:row.title_fr,titleAr:row.title_ar,description:row.description_fr??'',descriptionAr:row.description_ar??'',price:Number(row.price_dzd),oldPrice:legacyOld==null?undefined:Number(legacyOld),category:(categoryRes.data??[]).find((c:any)=>c.id===row.category_id)?.slug??'',sizes:Array.isArray(row.sizes)?row.sizes:[],rating:0,reviews:0,variants,inStock:Boolean(row.in_stock)} as Product;
       }));
       setBanners((bannerRes.data ?? []).map((b:any)=>({id:b.id,image:b.image_url,title:b.title_fr,titleAr:b.title_ar,sub:String(b.subtitle_fr??''),subAr:String(b.subtitle_ar??''),slug:deriveSlug(b.link_url ?? b.link_slug)})));
-      setRates((rateRes.data ?? []).map((r:any)=>({code:String(r.wilaya_code),fr:r.wilaya_name_fr,ar:r.wilaya_name_ar,home:Number(r.home_price_dzd),desk:Number(r.desk_price_dzd),active:Boolean(r.is_active)})));
+      setRates((rateRes.data ?? []).map((r:any)=>({
+        id: Number(r.wilaya_id ?? r.wilaya_code),
+        code: String(r.wilaya_code),
+        fr: r.wilaya_name_fr,
+        ar: r.wilaya_name_ar,
+        home: Number(r.home_fee_dzd ?? r.home_price_dzd ?? 0),
+        desk: Number(r.stopdesk_fee_dzd ?? r.desk_price_dzd ?? 0),
+        active: Boolean(r.is_active),
+        stopdesks: (Array.isArray(r.stopdesks) ? r.stopdesks : []).map((d:any)=>({center_id:String(d.center_id ?? ''),name_fr:String(d.name_fr ?? ''),name_ar:String(d.name_ar ?? d.name_fr ?? ''),commune_name:String(d.commune_name ?? '')})),
+      })));
+      setCourier((settingsRes.data ?? null) as CourierSettings | null);
       setStoreLoading(false);
     };
     void load();
@@ -783,7 +835,7 @@ export default function Storefront() {
               <div className="mt-8 border-t border-[#2A2A2A] pt-6"><ReviewSection key={selectedProduct.id} productId={selectedProduct.id} lang={lang} t={t} /></div>
               <div id="cod-form" className="mt-8 scroll-mt-6 border-t border-[#2A2A2A] pt-6">
                 <div className="mb-4"><p className="text-[9px] font-bold tracking-[.18em] text-[#D4AF37]">{t.cod.toUpperCase()}</p><h3 className="mt-1 font-serif text-[21px] text-[#FAF8F5]">{t.titleForm}</h3><p className="mt-1 text-[10px] text-[#9A948A]">{t.orderTrust}</p></div>
-                <CodForm subtotal={selectedProduct.price} lang={lang} t={t} items={selectedOrderItems} rates={rates} compact />
+                <CodForm subtotal={selectedProduct.price} lang={lang} t={t} items={selectedOrderItems} rates={rates} settings={courier} compact />
               </div>
             </div>
           </div></div>
@@ -795,7 +847,7 @@ export default function Storefront() {
             {drawer === 'cart' ? <>
               {cart.length === 0 ? <div className="flex h-48 flex-col items-center justify-center gap-3 text-center text-[#9A948A]"><ShoppingBag size={28} strokeWidth={1.3} /><p className="text-[12px]">{t.emptyCart}</p><button onClick={closeOverlay} className="mt-1 text-[11px] font-semibold text-[#D4AF37] underline underline-offset-4">{t.continue}</button></div> : <>
                 <div className="space-y-4">{cart.map((line, i) => { const product = products.find((p) => p.id === line.productId)!; const variant = activeVariant(product, line.variantId); return <div key={`${line.productId}-${line.variantId}-${line.size}-${i}`} className="flex gap-3 border-b border-[#242424] pb-4"><img src={variant.images[0]} alt="" className="h-[92px] w-[72px] rounded-lg object-cover object-top" /><div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-2"><div><p className="text-[12px] font-semibold text-[#FAF8F5]">{rtl ? product.titleAr : product.title}</p><p className="mt-1 text-[10px] text-[#9A948A]">{rtl ? variant.nameAr : variant.name}{line.size ? ` · ` : ''}{line.size && <Price>{line.size}</Price>}</p></div><button onClick={() => removeLine(line)} className="text-[10px] text-[#9A948A] underline">{t.remove}</button></div><div className="mt-3 flex items-center justify-between"><div className="flex items-center gap-2 rounded-full border border-[#2E2E2E] px-2 py-1"><button onClick={() => line.qty === 1 ? removeLine(line) : updateQty(line, -1)} aria-label="Decrease"><Minus size={12} /></button><Price className="w-4 text-center text-[10px] font-bold">{line.qty}</Price><button onClick={() => updateQty(line, 1)} aria-label="Increase"><Plus size={12} /></button></div><Price className="text-[11px] font-bold text-[#D4AF37]">{formatDzd(product.price * line.qty, lang)}</Price></div></div></div>; })}</div>
-                <div className="mt-5"><div className="mb-3 flex items-center justify-between text-[12px] font-semibold text-[#FAF8F5]"><span>{t.subtotal}</span><Price className="text-[#D4AF37]">{formatDzd(cartSubtotal, lang)}</Price></div><p className="mb-5 flex items-center gap-2 rounded-lg border border-[#2A2A2A] bg-[#161616] px-3 py-2.5 text-[10px] text-[#9A948A]"><Truck size={14} className="text-[#D4AF37]" />{t.deliveryInfo}</p><h3 className="mb-3 font-serif text-[18px] text-[#FAF8F5]">{t.checkout}</h3><CodForm subtotal={cartSubtotal} lang={lang} t={t} items={cartOrderItems} rates={rates} compact /></div>
+                <div className="mt-5"><div className="mb-3 flex items-center justify-between text-[12px] font-semibold text-[#FAF8F5]"><span>{t.subtotal}</span><Price className="text-[#D4AF37]">{formatDzd(cartSubtotal, lang)}</Price></div><p className="mb-5 flex items-center gap-2 rounded-lg border border-[#2A2A2A] bg-[#161616] px-3 py-2.5 text-[10px] text-[#9A948A]"><Truck size={14} className="text-[#D4AF37]" />{t.deliveryInfo}</p><h3 className="mb-3 font-serif text-[18px] text-[#FAF8F5]">{t.checkout}</h3><CodForm subtotal={cartSubtotal} lang={lang} t={t} items={cartOrderItems} rates={rates} settings={courier} compact /></div>
               </>}
             </> : favoriteProducts.length === 0 ? <div className="flex h-48 flex-col items-center justify-center gap-3 text-center text-[#9A948A]"><Heart size={27} strokeWidth={1.3} /><p className="text-[12px]">{t.favoriteEmpty}</p><button onClick={closeOverlay} className="mt-1 text-[11px] font-semibold text-[#D4AF37] underline underline-offset-4">{t.continue}</button></div> : <div className="grid grid-cols-2 gap-x-3 gap-y-6">{favoriteProducts.map((product, index) => (
                 <ProductCard key={product.id} product={product} index={index} lang={lang} t={t} favorite onToggleFavorite={toggleFavorite} selectedVariantId={selectedColors[product.id]} onSelectVariant={(productId, variantId) => setSelectedColors((state) => ({ ...state, [productId]: variantId }))} onOpen={openProduct} />

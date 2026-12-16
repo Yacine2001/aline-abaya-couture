@@ -8,11 +8,11 @@ import { ImageUpload } from './image-upload';
 import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, Check, ChevronDown, CircleDollarSign, ClipboardList, Image as ImageIcon, LogOut, MapPinned, Package, Pencil, Plus, Search, ShieldCheck, Sparkles, Tag, Trash2, Truck, X } from 'lucide-react';
 
 type Status = 'pending' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled';
-type DbOrder = { id: string; order_number: number; customer_name: string; phone?: string; customer_phone?: string; wilaya_code: number; wilaya_name?: string; commune: string; delivery_type: 'home'|'desk'; items: any; subtotal_dzd: number; shipping_dzd: number; total_dzd: number; status: string; tracking_code?: string | null; tracking_number?: string | null; created_at: string };
+type DbOrder = { id: string; order_number: number; customer_name: string; phone?: string; customer_phone?: string; wilaya_code: number; wilaya_id?: number | null; wilaya_name?: string; commune: string; address?: string | null; delivery_type: 'home'|'desk'|'stopdesk'; stopdesk_id?: string | null; stopdesk_name?: string | null; items: any; subtotal_dzd: number; shipping_dzd: number; shipping_fee_dzd?: number | null; total_dzd: number; status: string; tracking_code?: string | null; tracking_number?: string | null; bordereau_url?: string | null; courier_status?: string | null; created_at: string };
 type DbProduct = { id: string; title_fr: string; title_ar: string; description_fr: string; description_ar: string; price_dzd: number; original_price_dzd?: number | null; old_price_dzd?: number | null; category_id: string; sizes: string[]; colors?: any[]; color_variants?: any[]; in_stock: boolean; created_at: string };
 type DbBanner = { id: string; image_url: string; title_fr: string; title_ar: string; subtitle_fr?: string; subtitle_ar?: string; link_url?: string; link_slug?: string; is_active: boolean };
 type Category = { id: string; name_fr: string; name_ar: string; slug: string; sort_order?: number; is_active: boolean };
-type DbRate = { wilaya_code: number; wilaya_name_fr: string; wilaya_name_ar: string; home_price_dzd: number; desk_price_dzd: number; is_active: boolean };
+type DbRate = { wilaya_code: number; wilaya_id?: number | null; wilaya_name_fr: string; wilaya_name_ar: string; home_price_dzd: number; desk_price_dzd: number; home_fee_dzd?: number; stopdesk_fee_dzd?: number; stopdesks?: { center_id?: string; name_fr?: string; name_ar?: string; commune_name?: string }[]; is_active: boolean };
 type Tab = 'orders'|'categories'|'catalog'|'banners'|'shipping';
 type Range = 'today'|'yesterday'|'7days'|'month'|'custom';
 type ColorForm = { name_fr: string; name_ar: string; hex: string; images: string };
@@ -161,28 +161,37 @@ export default function AdminDashboard() {
   const [productModal, setProductModal] = useState<DbProduct | 'new' | null>(null);
   const [bannerModal, setBannerModal] = useState<DbBanner | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
-  const [savingRate, setSavingRate] = useState<number | null>(null);
+  const [savingTariffs, setSavingTariffs] = useState(false);
+  const [savingCourier, setSavingCourier] = useState(false);
+  const [rateSearch, setRateSearch] = useState('');
+  const [ratesDirty, setRatesDirty] = useState(false);
+  const [courierDraft, setCourierDraft] = useState({ active_courier: 'manual', sender_wilaya_id: '16', threshold: '' });
   const [rateDrafts, setRateDrafts] = useState<Record<number, { home: string; desk: string; active: boolean }>>({});
   const [supabase] = useState(() => createSupabaseBrowserClient());
 
   const loadData = useCallback(async () => {
     if (!supabase) { setError('Configuration Supabase manquante. Ajoutez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY.'); setLoading(false); return; }
     setLoading(true); setError('');
-    const [orderRes, productRes, bannerRes, categoryRes, rateRes] = await Promise.all([
+    const [orderRes, productRes, bannerRes, categoryRes, rateRes, settingsRes] = await Promise.all([
       supabase.from('orders').select('*').order('created_at', { ascending: false }),
       supabase.from('products').select('*').order('created_at', { ascending: false }),
       supabase.from('banners').select('*').order('is_active', { ascending: false }),
       supabase.from('categories').select('id,name_fr,name_ar,slug,sort_order,is_active').order('sort_order'),
       supabase.from('shipping_rates').select('*').order('wilaya_code'),
+      supabase.from('courier_settings').select('*').eq('id', 1).maybeSingle(),
     ]);
-    const failure = orderRes.error || productRes.error || bannerRes.error || categoryRes.error || rateRes.error;
+    const failure = orderRes.error || productRes.error || bannerRes.error || categoryRes.error || rateRes.error || settingsRes.error;
     if (failure) setError(failure.message);
     setOrders((orderRes.data ?? []) as DbOrder[]); setProducts((productRes.data ?? []) as DbProduct[]);
     setBanners((bannerRes.data ?? []) as DbBanner[]); setCategories((categoryRes.data ?? []) as Category[]);
     const fetched = (rateRes.data ?? []) as DbRate[]; setRates(fetched);
     const drafts: Record<number,{home:string;desk:string;active:boolean}> = {};
-    fetched.forEach((r) => drafts[r.wilaya_code] = { home: String(r.home_price_dzd), desk: String(r.desk_price_dzd), active: r.is_active });
-    setRateDrafts(drafts); setLoading(false);
+    fetched.forEach((r) => drafts[r.wilaya_code] = { home: String(r.home_fee_dzd ?? r.home_price_dzd ?? 0), desk: String(r.stopdesk_fee_dzd ?? r.desk_price_dzd ?? 0), active: r.is_active });
+    setRateDrafts(drafts);
+    const cs = settingsRes.data as { active_courier?: string; sender_wilaya_id?: number; free_shipping_threshold_dzd?: number | null } | null;
+    setCourierDraft({ active_courier: cs?.active_courier ?? 'manual', sender_wilaya_id: String(cs?.sender_wilaya_id ?? 16), threshold: cs?.free_shipping_threshold_dzd == null ? '' : String(cs.free_shipping_threshold_dzd) });
+    setRatesDirty(false);
+    setLoading(false);
   }, [supabase]);
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -197,6 +206,12 @@ export default function AdminDashboard() {
   const pending = rangeOrders.filter((o) => statusOf(o) === 'pending').length;
   const prevRate = priorOrders.length ? (priorOrders.filter((o) => ['confirmed','shipped','delivered'].includes(statusOf(o))).length / priorOrders.length) * 100 : 0;
   const filteredOrders = rangeOrders.filter((o) => (statusFilter === 'all' || statusOf(o) === statusFilter) && `${o.customer_name} ${o.customer_phone ?? o.phone ?? ''} ${o.order_number}`.toLowerCase().includes(search.toLowerCase()));
+  const filteredWilayas = useMemo(() => {
+    const q = rateSearch.trim().toLowerCase();
+    if (!q) return WILAYAS;
+    return WILAYAS.filter((w) => String(w.code).padStart(2, '0').includes(q) || w.code === Number(q) || w.fr.toLowerCase().includes(q) || w.ar.includes(rateSearch.trim()));
+  }, [rateSearch]);
+  const totalDesks = rates.reduce((sum, r) => sum + (r.stopdesks?.length ?? 0), 0);
 
   const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 3200); };
   const exportCsv = () => {
@@ -219,16 +234,48 @@ export default function AdminDashboard() {
     setOrders((prev) => prev.filter((o) => o.id !== order.id)); flash('Commande supprimée.');
   };
   const signOut = async () => { if (supabase) await supabase.auth.signOut(); router.replace('/admin/login'); router.refresh(); };
-  const saveRate = async (wilaya: typeof WILAYAS[number]) => {
-    if (!supabase) return; setSavingRate(wilaya.code); const d = rateDrafts[wilaya.code] ?? { home:'0', desk:'0', active:true };
-    const row = { wilaya_code: wilaya.code, wilaya_name_fr: wilaya.fr, wilaya_name_ar: wilaya.ar, home_price_dzd: Number(d.home)||0, desk_price_dzd: Number(d.desk)||0, is_active: d.active };
-    const { error } = await supabase.from('shipping_rates').upsert(row, { onConflict:'wilaya_code' });
-    if (error) flash(error.message); else { setRates((prev) => [...prev.filter((r) => r.wilaya_code !== wilaya.code), row].sort((a,b)=>a.wilaya_code-b.wilaya_code)); flash(`${wilaya.fr} — tarif enregistré.`); }
-    setSavingRate(null);
+  const saveCourier = async () => {
+    if (!supabase) return;
+    setSavingCourier(true);
+    const { error } = await supabase.from('courier_settings').upsert({
+      id: 1,
+      active_courier: courierDraft.active_courier,
+      sender_wilaya_id: Number(courierDraft.sender_wilaya_id) || 16,
+      free_shipping_threshold_dzd: courierDraft.threshold.trim() === '' ? null : Number(courierDraft.threshold),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' });
+    setSavingCourier(false);
+    if (error) { flash(error.message); return; }
+    flash('Paramètres de livraison enregistrés.');
+  };
+
+  const saveAllRates = async () => {
+    if (!supabase) return;
+    setSavingTariffs(true);
+    const rows = rates.map((r) => {
+      const d = rateDrafts[r.wilaya_code] ?? { home: String(r.home_fee_dzd ?? 0), desk: String(r.stopdesk_fee_dzd ?? 0), active: r.is_active };
+      return {
+        wilaya_code: r.wilaya_code,
+        wilaya_name_fr: r.wilaya_name_fr,
+        wilaya_name_ar: r.wilaya_name_ar,
+        home_fee_dzd: Number(d.home) || 0,
+        stopdesk_fee_dzd: Number(d.desk) || 0,
+        is_active: d.active,
+      };
+    });
+    const { error } = await supabase.from('shipping_rates').upsert(rows, { onConflict: 'wilaya_code' });
+    setSavingTariffs(false);
+    if (error) { flash(error.message); return; }
+    setRates((prev) => prev.map((r) => {
+      const d = rateDrafts[r.wilaya_code];
+      return d ? { ...r, home_fee_dzd: Number(d.home) || 0, stopdesk_fee_dzd: Number(d.desk) || 0, is_active: d.active } : r;
+    }));
+    setRatesDirty(false);
+    flash('Tarifs des 58 wilayas enregistrés.');
   };
 
   const tabs: { id:Tab; label:string; icon: typeof ClipboardList }[] = [
-    { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'categories', label:'Catégories', icon:Tag }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison · 58 wilayas', icon:MapPinned },
+    { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'categories', label:'Catégories', icon:Tag }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison & Tarifs', icon:MapPinned },
   ];
   const dateFilters: Range[] = ['today','yesterday','7days','month','custom'];
 
@@ -249,14 +296,14 @@ export default function AdminDashboard() {
             {label:'En attente',value:String(pending),delta:growth(pending,priorOrders.filter((o)=>o.status==='pending').length),icon:Package,sub:'à traiter'},
           ].map((kpi)=><div key={kpi.label} className="admin-kpi"><div className="flex items-start justify-between"><span className="text-[10px] font-semibold text-[#9A948A] sm:text-[11px]">{kpi.label}</span><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D4AF37]/15 text-[#D4AF37]"><kpi.icon size={16}/></span></div><div className="mt-3 break-words text-[21px] font-bold tracking-[-.04em] sm:text-[25px]" dir={kpi.label==='Chiffre confirmé'?'ltr':undefined} style={kpi.label==='Chiffre confirmé'?{unicodeBidi:'isolate'}:undefined}>{kpi.value}</div><div className="mt-2 flex items-center justify-between gap-1"><span className={`inline-flex items-center gap-1 text-[9px] font-bold ${kpi.delta.startsWith('-')?'text-[#E88F80]':'text-[#6FD39A]'}`}><ArrowUpRight size={12}/>{kpi.delta}</span><span className="truncate text-[9px] text-[#9A948A]">{kpi.sub}</span></div></div>)}</div>
           <section className="admin-panel"><div className="flex flex-col justify-between gap-3 border-b border-[#2A2A2A] px-4 py-4 sm:flex-row sm:items-center sm:px-5"><div><h3 className="text-[14px] font-semibold">Commandes récentes</h3><p className="mt-1 text-[10px] text-[#9A948A]">{filteredOrders.length} résultat(s) · {rangeLabel[range]}</p></div><div className="flex gap-2"><div className="relative min-w-0 flex-1 sm:w-[230px]"><Search size={14} className="absolute start-3 top-1/2 -translate-y-1/2 text-[#9A948A]"/><input className="admin-input !ps-9" placeholder="Nom ou téléphone…" value={search} onChange={(e)=>setSearch(e.target.value)}/></div><div className="relative"><select value={statusFilter} onChange={(e)=>setStatusFilter(e.target.value)} className="admin-input !w-[125px] appearance-none pe-7"><option value="all">Tous les statuts</option>{statuses.map(s=><option key={s}>{s}</option>)}</select><ChevronDown size={13} className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-[#9A948A]"/></div></div></div>
-            <div className="overflow-x-auto"><table className="admin-table min-w-[800px]"><thead><tr><th>Commande</th><th>Client</th><th>Wilaya / Commune</th><th>Montant</th><th>Date</th><th>Statut</th><th></th></tr></thead><tbody>
+            <div className="overflow-x-auto"><table className="admin-table min-w-[800px]"><thead><tr><th>Commande</th><th>Client</th><th>Wilaya / Livraison</th><th>Montant</th><th>Date</th><th>Statut</th><th></th></tr></thead><tbody>
               {filteredOrders.length === 0 ? (
                 <tr><td colSpan={7} className="py-12 text-center text-[12px] text-[#9A948A]">Aucune commande sur cette période.</td></tr>
               ) : filteredOrders.map((o) => (
                 <tr key={o.id}>
                   <td><span className="font-bold">#{o.order_number}</span><span className="mt-1 block text-[9px] text-[#9A948A]">{Array.isArray(o.items) ? o.items.length : 0} article(s)</span></td>
                   <td><span className="font-semibold">{o.customer_name}</span><span className="mt-1 block text-[10px] text-[#9A948A]">{o.customer_phone ?? o.phone}</span></td>
-                  <td><span>{WILAYAS.find((w) => w.code === Number(o.wilaya_code))?.fr ?? o.wilaya_code}</span><span className="mt-1 block text-[10px] text-[#9A948A]">{o.commune} · {o.delivery_type === 'home' ? 'Domicile' : 'Stop desk'}</span></td>
+                  <td><span className="font-semibold">{WILAYAS.find((w) => w.code === Number(o.wilaya_code))?.fr ?? o.wilaya_name ?? o.wilaya_code}</span><span className="mt-1.5 flex flex-wrap items-center gap-1.5"><span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${o.delivery_type === 'home' ? 'bg-[#D4AF37]/15 text-[#D4AF37]' : 'border border-[#2E2E2E] bg-[#1C1C1C] text-[#FAF8F5]'}`}>{o.delivery_type === 'home' ? 'À domicile' : 'Stop Desk'}</span></span><span className="mt-1 block text-[10px] text-[#9A948A]">{o.delivery_type === 'home' ? <>{o.commune}{o.address ? ` · ${o.address}` : ''}</> : <>{o.stopdesk_name ?? 'Bureau'}{o.commune ? ` · ${o.commune}` : ''}</>}</span>{(o.tracking_code || o.bordereau_url) && <span className="mt-1.5 flex flex-wrap items-center gap-2 text-[9px]">{o.tracking_code && <span dir="ltr" style={{ unicodeBidi: 'isolate' }} className="rounded bg-[#1C1C1C] px-1.5 py-0.5 font-mono font-semibold text-[#D4AF37]">{o.tracking_code}</span>}{o.bordereau_url && <a href={o.bordereau_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-semibold text-[#D4AF37] hover:underline">Bordereau<ArrowUpRight size={11}/></a>}</span>}</td>
                   <td dir="ltr" style={{ unicodeBidi: 'isolate' }} className="font-bold tabular-nums">{money(Number(o.total_dzd))}</td>
                   <td className="whitespace-nowrap text-[10px]">{dateLabel(o.created_at)}</td>
                   <td><select value={statusOf(o)} onChange={(e) => void changeStatus(o, e.target.value as Status)} className={`status-select status-${statusOf(o)}`}>{statuses.map((st) => <option key={st} value={st}>{st}</option>)}</select></td>
@@ -269,7 +316,29 @@ export default function AdminDashboard() {
         {tab==='categories'&&<CategoriesPanel categories={categories} products={products} supabase={supabase} flash={flash} onRefresh={()=>void loadData()} />}
         {tab==='catalog'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Gestion boutique</p><h2 className="mt-1 font-serif text-[29px]">Catalogue produits</h2><p className="mt-1 text-[11px] text-[#9A948A]">{products.length} produits dans votre boutique</p></div><button onClick={()=>setProductModal('new')} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-3 text-[11px] font-bold text-[#0B0B0B]"><Plus size={15}/>Nouveau produit</button></div><div className="admin-panel overflow-hidden"><div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">{products.map((p)=><article key={p.id} className="rounded-xl border border-[#2A2A2A] bg-[#0F0F0F] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{p.title_fr}</h3><p className="mt-1 truncate text-[11px] text-[#9A948A]" dir="rtl">{p.title_ar}</p></div><span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${p.in_stock?'bg-[#143323] text-[#6FD39A]':'bg-[#3A1B17] text-[#E88F80]'}`}>{p.in_stock?'En stock':'Épuisé'}</span></div><div className="mt-4 flex items-end justify-between"><div><b dir="ltr" style={{ unicodeBidi: 'isolate' }} className="block text-[13px] tabular-nums">{money(Number(p.price_dzd))}</b><span className="mt-1 block text-[9px] text-[#9A948A]">{categories.find(c=>c.id===p.category_id)?.name_fr??'Sans catégorie'} · {(p.color_variants ?? p.colors ?? []).length} couleur(s)</span></div><div className="flex gap-1.5"><button onClick={()=>setProductModal(p)} className="rounded-lg border border-[#2E2E2E] p-2 hover:bg-[#1C1C1C]" title="Modifier"><Pencil size={14}/></button><button onClick={()=>void (async()=>{if(!supabase||!confirm(`Supprimer « ${p.title_fr} » ?`))return; const {error}=await supabase.from('products').delete().eq('id',p.id); if(error)flash(error.message);else{setProducts(x=>x.filter(y=>y.id!==p.id));flash('Produit supprimé.')}})()} className="rounded-lg border border-[#2E2E2E] p-2 text-[#E88F80] hover:bg-[#3A1B17]" title="Supprimer"><Trash2 size={14}/></button></div></div></article>)}{products.length===0&&<div className="col-span-full py-16 text-center text-[12px] text-[#9A948A]">Aucun produit pour le moment.</div>}</div></div></section>}
         {tab==='banners'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Accueil de la boutique</p><h2 className="mt-1 font-serif text-[29px]">Bannières hero</h2><p className="mt-1 text-[11px] text-[#9A948A]">Gérez le carrousel principal en français et en arabe.</p></div><button onClick={()=>setBannerModal('new')} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-3 text-[11px] font-bold text-[#0B0B0B]"><Plus size={15}/>Ajouter une bannière</button></div><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{banners.map((b)=><article key={b.id} className="admin-panel overflow-hidden"><div className="relative h-[180px] bg-[#0F0F0F]"><img src={b.image_url} alt="" className="h-full w-full object-cover"/><span className={`absolute start-3 top-3 rounded-full px-2.5 py-1 text-[9px] font-bold ${b.is_active?'bg-[#D4AF37] text-[#0B0B0B]':'bg-[#161616]/90 text-[#C9C4BB]'}`}>{b.is_active?'Active':'Inactive'}</span></div><div className="p-4"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{b.title_fr}</h3><p dir="rtl" className="mt-1 truncate text-[12px] text-[#9A948A]">{b.title_ar}</p><p className="mt-2 text-[9px] text-[#9A948A]">Lien catégorie : {b.link_url ?? b.link_slug ?? '—'}</p></div><button onClick={()=>setBannerModal(b)} className="rounded-lg border border-[#2E2E2E] p-2 hover:bg-[#1C1C1C]" title="Modifier"><Pencil size={14}/></button></div><div className="mt-3 flex items-center justify-between border-t border-[#2A2A2A] pt-3"><span className="text-[10px] text-[#9A948A]">Afficher sur la boutique</span><button onClick={()=>void (async()=>{if(!supabase)return;const {error}=await supabase.from('banners').update({is_active:!b.is_active}).eq('id',b.id);if(error)flash(error.message);else{setBanners(x=>x.map(y=>y.id===b.id?{...y,is_active:!y.is_active}:y));flash('État de la bannière mis à jour.')}})()} className={`relative h-6 w-11 rounded-full transition ${b.is_active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${b.is_active?'end-1':'start-1'}`}/></button></div><button onClick={()=>void (async()=>{if(!supabase||!confirm('Supprimer cette bannière ?'))return;const {error}=await supabase.from('banners').delete().eq('id',b.id);if(error)flash(error.message);else{setBanners(x=>x.filter(y=>y.id!==b.id));flash('Bannière supprimée.')}})()} className="mt-3 flex items-center gap-1 text-[10px] font-semibold text-[#E88F80]"><Trash2 size={13}/>Supprimer</button></div></article>)}{banners.length===0&&<div className="admin-panel col-span-full py-16 text-center text-[12px] text-[#9A948A]">Aucune bannière créée. Ajoutez une image hero pour l’accueil.</div>}</div></section>}
-        {tab==='shipping'&&<section><div className="mb-5"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Tarification nationale</p><h2 className="mt-1 font-serif text-[29px]">Tarifs de livraison</h2><p className="mt-1 text-[11px] text-[#9A948A]">Modifiez les tarifs à domicile et stop desk des 58 wilayas.</p></div><div className="admin-panel overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2A2A] px-4 py-3"><span className="text-[11px] font-semibold">58 wilayas</span><span className="flex items-center gap-1 text-[9px] text-[#9A948A]"><Truck size={13}/> Tarifs en DZD · valeurs actives visibles sur la boutique</span></div><div className="overflow-x-auto"><table className="admin-table min-w-[780px]"><thead><tr><th>Code</th><th>Wilaya</th><th>À domicile (DA)</th><th>Stop desk (DA)</th><th>Active</th><th></th></tr></thead><tbody>{WILAYAS.map((w)=>{const draft=rateDrafts[w.code]??{home:'0',desk:'0',active:true};return <tr key={w.code}><td className="font-bold">{String(w.code).padStart(2,'0')}</td><td><span className="font-semibold">{w.fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#9A948A]">{w.ar}</span></td><td><input inputMode="numeric" value={draft.home} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,home:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><input inputMode="numeric" value={draft.desk} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,desk:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><button onClick={()=>setRateDrafts(x=>({...x,[w.code]:{...draft,active:!draft.active}}))} className={`relative h-6 w-11 rounded-full transition ${draft.active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${draft.active?'end-1':'start-1'}`}/></button></td><td><button disabled={savingRate===w.code} onClick={()=>void saveRate(w)} className="rounded-lg border border-[#2E2E2E] px-3 py-2 text-[10px] font-bold hover:bg-[#1C1C1C] disabled:opacity-50">{savingRate===w.code?'…':'Enregistrer'}</button></td></tr>})}</tbody></table></div></div></section>}
+        {tab==='shipping'&&<section>
+        <div className="mb-5"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Tarification nationale</p><h2 className="mt-1 font-serif text-[29px]">Livraison &amp; Tarifs</h2><p className="mt-1 text-[11px] text-[#9A948A]">Courrier actif, wilaya d’expédition, seuil de livraison gratuite et tarifs des 58 wilayas (à domicile / stop desk).</p></div>
+
+        {/* courier_settings (id = 1) */}
+        <div className="admin-panel mb-5 p-4 sm:p-5">
+          <div className="mb-4 flex items-center justify-between gap-2 border-b border-[#2A2A2A] pb-3"><span className="text-[11px] font-semibold">Paramètres de livraison</span><span className="rounded bg-[#1C1C1C] px-2 py-0.5 text-[9px] text-[#9A948A]">courier_settings · id 1</span></div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Courrier actif</span><span className="relative block"><select className="admin-input appearance-none pe-7" value={courierDraft.active_courier} onChange={(e)=>setCourierDraft(x=>({...x,active_courier:e.target.value}))}><option value="manual">manuel</option><option value="yalidine">yalidine</option><option value="maystro">maystro</option><option value="dhd">dhd</option></select><ChevronDown size={13} className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-[#9A948A]"/></span></label>
+            <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Wilaya d’expédition</span><span className="relative block"><select className="admin-input appearance-none pe-7" value={courierDraft.sender_wilaya_id} onChange={(e)=>setCourierDraft(x=>({...x,sender_wilaya_id:e.target.value}))}>{WILAYAS.map((w)=><option key={w.code} value={w.code}>{String(w.code).padStart(2,'0')} — {w.fr}</option>)}</select><ChevronDown size={13} className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-[#9A948A]"/></span></label>
+            <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Livraison gratuite à partir de (DA, optionnel)</span><input inputMode="numeric" className="admin-input" placeholder="Ex. 20000" value={courierDraft.threshold} onChange={(e)=>setCourierDraft(x=>({...x,threshold:e.target.value}))}/></label>
+          </div>
+          <div className="mt-4 flex justify-end"><button disabled={savingCourier} onClick={()=>void saveCourier()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingCourier?'Enregistrement…':'Enregistrer les paramètres'}</button></div>
+        </div>
+
+        {/* shipping_rates — 58 wilayas */}
+        <div className="admin-panel overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2A2A2A] px-4 py-3">
+            <div className="relative min-w-0 flex-1 sm:w-[260px]"><Search size={14} className="absolute start-3 top-1/2 -translate-y-1/2 text-[#9A948A]"/><input className="admin-input !ps-9" placeholder="Rechercher une wilaya (nom ou code)…" value={rateSearch} onChange={(e)=>setRateSearch(e.target.value)}/></div>
+            <div className="flex flex-wrap items-center gap-3"><span className="text-[9px] text-[#9A948A]"><Num>{filteredWilayas.length}</Num> / <Num>58</Num> wilayas · Stop Desks stockés : <Num>{totalDesks}</Num></span><button disabled={savingTariffs || !ratesDirty} onClick={()=>void saveAllRates()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingTariffs?'Enregistrement…':'Enregistrer les tarifs'}</button></div>
+          </div>
+          <div className="overflow-x-auto"><table className="admin-table min-w-[860px]"><thead><tr><th>Code</th><th>Wilaya</th><th>À domicile (DA)</th><th>Stop desk (DA)</th><th>Stop Desks</th><th>Active</th></tr></thead><tbody>{filteredWilayas.length===0&&<tr><td colSpan={6} className="py-12 text-center text-[12px] text-[#9A948A]">Aucune wilaya ne correspond à « {rateSearch} ».</td></tr>}{filteredWilayas.map((w)=>{const draft=rateDrafts[w.code]??{home:'0',desk:'0',active:true};const deskCount=rates.find((r)=>r.wilaya_code===w.code)?.stopdesks?.length??0;return <tr key={w.code}><td className="font-bold"><Num>{String(w.code).padStart(2,'0')}</Num></td><td><span className="font-semibold">{w.fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#9A948A]">{w.ar}</span></td><td><input inputMode="numeric" value={draft.home} onChange={(e)=>{setRatesDirty(true);setRateDrafts(x=>({...x,[w.code]:{...draft,home:e.target.value}}));}} className="admin-input !w-[115px]" dir="ltr"/></td><td><input inputMode="numeric" value={draft.desk} onChange={(e)=>{setRatesDirty(true);setRateDrafts(x=>({...x,[w.code]:{...draft,desk:e.target.value}}));}} className="admin-input !w-[115px]" dir="ltr"/></td><td>{deskCount>0?<span className="inline-flex items-center gap-1 rounded-full bg-[#143323] px-2 py-0.5 text-[9px] font-bold text-[#6FD39A]"><Num>{deskCount}</Num> Stop Desk{deskCount>1?'s':''}</span>:<span className="text-[9px] text-[#6E6A63]"><Num>0</Num></span>}</td><td><button onClick={()=>{setRatesDirty(true);setRateDrafts(x=>({...x,[w.code]:{...draft,active:!draft.active}}));}} aria-pressed={draft.active} className={`relative h-6 w-11 rounded-full transition ${draft.active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${draft.active?'end-1':'start-1'}`}/></button></td></tr>;})}</tbody></table></div>
+        </div>
+      </section>}
         </>}
       </div>
     </div>
