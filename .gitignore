@@ -1,0 +1,10 @@
+node_modules
+.next
+.out
+out
+.open-next
+.wrangler
+.env*
+!.env.example
+.DS_Store
+*.tsbuildinfo
