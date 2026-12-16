@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { trackAddToCart, trackInitiateCheckout, trackPurchase, trackViewContent } from '@/lib/pixels';
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronLeft,
   ChevronRight, Heart, Menu, MessageCircle, Minus, Phone, Plus, Search,
@@ -235,6 +236,11 @@ function CodForm({ subtotal, lang, t, items, rates, settings, compact = false }:
       if (popup) popup.location.href = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
     }
     setOrderNumber(generatedOrderNumber);
+    trackPurchase({
+      order_number: generatedOrderNumber,
+      items: items.map((i) => ({ id: i.product_id, name: lang === 'ar' ? i.title_ar : i.title_fr, price_dzd: i.unit_price_dzd, quantity: i.quantity })),
+      total_dzd: subtotal + shipping,
+    });
   };
   return <>
     <div className={compact ? 'space-y-3' : 'space-y-3.5'}>
@@ -563,6 +569,7 @@ export default function Storefront() {
       : selectedColors[product.id] ?? product.variants[0].id;
     setSelectedColors((state) => ({ ...state, [product.id]: preferredVariant }));
     setSelectedProduct(product); setDetailImage(0); setSelectedSize(product.sizes[0] ?? ''); setDrawer(null);
+    trackViewContent({ id: product.id, name: lang === 'ar' ? product.titleAr : product.title, price_dzd: product.price, category: product.category });
   };
   const toggleFavorite = (id: string) => setFavorites((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
   const addToCart = (product: Product, variantId: string, size: string) => {
@@ -570,6 +577,7 @@ export default function Storefront() {
       const found = current.find((line) => line.productId === product.id && line.variantId === variantId && line.size === size);
       return found ? current.map((line) => line === found ? { ...line, qty: line.qty + 1 } : line) : [...current, { productId: product.id, variantId, size, qty: 1 }];
     });
+    trackAddToCart({ id: product.id, name: lang === 'ar' ? product.titleAr : product.title, price_dzd: product.price, quantity: 1 });
   };
   const updateQty = (line: CartLine, delta: number) => setCart((current) => current.map((item) => item === line ? { ...item, qty: Math.max(1, item.qty + delta) } : item));
   const removeLine = (line: CartLine) => setCart((current) => current.filter((item) => item !== line));
@@ -581,6 +589,15 @@ export default function Storefront() {
   const cartOrderItems: OrderLine[] = cart.flatMap((line)=>{const product=products.find((p)=>p.id===line.productId);if(!product)return [];const variant=activeVariant(product,line.variantId);return [{product_id:product.id,title_fr:product.title,title_ar:product.titleAr,quantity:line.qty,unit_price_dzd:product.price,size:line.size,color_fr:variant.name,color_ar:variant.nameAr}];});
   const hero = slides[Math.min(slide, slides.length - 1)];
   const closeOverlay = () => { setSelectedProduct(null); setDrawer(null); };
+  const openCart = () => {
+    setDrawer('cart');
+    if (cartOrderItems.length > 0) {
+      trackInitiateCheckout({
+        items: cartOrderItems.map((i) => ({ id: i.product_id, name: lang === 'ar' ? i.title_ar : i.title_fr, price_dzd: i.unit_price_dzd, quantity: i.quantity })),
+        total_dzd: cartSubtotal,
+      });
+    }
+  };
   const detailImages = productVariant ? productVariant.images.filter(Boolean) : [];
 
   return (
@@ -617,7 +634,7 @@ export default function Storefront() {
               <button onClick={() => setLangAndMenu('fr')} className={`rounded-full px-2.5 py-1.5 transition ${lang === 'fr' ? 'bg-[#D4AF37] text-[#0B0B0B]' : 'text-[#9A948A]'}`}>FR</button>
               <button onClick={() => setLangAndMenu('ar')} className={`rounded-full px-2.5 py-1.5 transition ${lang === 'ar' ? 'bg-[#D4AF37] text-[#0B0B0B]' : 'text-[#9A948A]'}`}>AR</button>
             </div>
-            <button type="button" onClick={() => setDrawer('cart')} className="relative flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-[#161616]" aria-label={t.cart}><ShoppingBag size={18} strokeWidth={1.7} />{cartCount > 0 && <Price className="absolute -end-0.5 -top-0.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#D4AF37] px-1 text-[9px] font-bold text-[#0B0B0B]">{cartCount}</Price>}</button>
+            <button type="button" onClick={openCart} className="relative flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-[#161616]" aria-label={t.cart}><ShoppingBag size={18} strokeWidth={1.7} />{cartCount > 0 && <Price className="absolute -end-0.5 -top-0.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#D4AF37] px-1 text-[9px] font-bold text-[#0B0B0B]">{cartCount}</Price>}</button>
           </div>
         </div>
         {searchOpen && (
@@ -790,7 +807,7 @@ export default function Storefront() {
             <span className="relative flex h-6 items-center"><Heart size={19} />{favorites.length > 0 && <Price className="absolute -end-2.5 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D4AF37] px-1 text-[8px] font-bold text-[#0B0B0B]">{favorites.length}</Price>}</span>
             <span className="text-[9px] font-medium">{t.favorites}</span>
           </button>
-          <button onClick={() => setDrawer('cart')} className={`flex min-w-[80px] flex-col items-center gap-1 py-1 ${drawer === 'cart' ? 'text-[#D4AF37]' : 'text-[#FAF8F5]/65'}`}>
+          <button onClick={openCart} className={`flex min-w-[80px] flex-col items-center gap-1 py-1 ${drawer === 'cart' ? 'text-[#D4AF37]' : 'text-[#FAF8F5]/65'}`}>
             <span className="relative flex h-6 items-center"><ShoppingBag size={19} />{cartCount > 0 && <Price className="absolute -end-2.5 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D4AF37] px-1 text-[8px] font-bold text-[#0B0B0B]">{cartCount}</Price>}</span>
             <span className="text-[9px] font-medium">{t.basket}</span>
           </button>
