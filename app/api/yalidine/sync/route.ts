@@ -23,24 +23,103 @@ function entries(data: unknown): [string | null, Record<string, unknown>][] {
   return [];
 }
 
-/** Walks deliveryfees payloads (flat, nested-by-wilaya, or array) into a wilaya_id → fees map. */
-function collectFees(node: unknown, out: Map<number, FeeEntry>, keyHint?: string): void {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    node.forEach((child) => collectFees(child, out));
+/** Numeric field helper for Yalidine fee payloads. */
+function toNumber(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Midpoint of a numeric list — used for per_commune fee fallbacks; null when empty. */
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/** Numeric express_home / express_desk values from a per_commune array or id-keyed object. */
+function communeFeeValues(perCommune: unknown, field: 'express_home' | 'express_desk'): number[] {
+  const list = Array.isArray(perCommune)
+    ? perCommune
+    : perCommune && typeof perCommune === 'object'
+      ? Object.values(perCommune as Record<string, unknown>)
+      : [];
+  return list
+    .map((entry) => (entry && typeof entry === 'object' ? toNumber((entry as Record<string, unknown>)[field]) : null))
+    .filter((n): n is number => n != null);
+}
+
+/**
+ * Per-wilaya tariff extraction for /v1/fees/:
+ * top-level express_home/home_fee + express_desk/desk_fee, falling back to the
+ * median of the per_commune fees when the wilaya-level field is null.
+ */
+function extractFees(rec: Record<string, unknown>): FeeEntry {
+  let home = toNumber(rec.express_home) ?? toNumber(rec.home_fee);
+  let desk = toNumber(rec.express_desk) ?? toNumber(rec.desk_fee);
+  if (home == null) home = median(communeFeeValues(rec.per_commune, 'express_home'));
+  if (desk == null) desk = median(communeFeeValues(rec.per_commune, 'express_desk'));
+  return { home, desk };
+}
+
+/**
+ * Walks /v1/fees/ payloads into a wilaya_id → fees map. Accepts:
+ *   - an array of wilaya objects,
+ *   - an object keyed by wilaya id (`{ "16": { … } }`),
+ *   - a single wilaya object (the `to_wilaya_id=N` response shape).
+ */
+function collectFees(data: unknown, out: Map<number, FeeEntry>, keyHint?: number): void {
+  if (!data || typeof data !== 'object') return;
+  if (Array.isArray(data)) {
+    data.forEach((item) => collectFees(item, out));
     return;
   }
-  const rec = node as Record<string, unknown>;
-  const home = Number(rec.home_fee ?? rec.home_price ?? Number.NaN);
-  const desk = Number(rec.desk_fee ?? rec.desk_price ?? Number.NaN);
-  if (Number.isFinite(home) || Number.isFinite(desk)) {
-    const id = Number(rec.wilaya_id ?? rec.id ?? keyHint);
-    if (Number.isFinite(id) && id >= WILAYA_MIN && id <= WILAYA_MAX) {
-      out.set(id, { home: Number.isFinite(home) ? home : null, desk: Number.isFinite(desk) ? desk : null });
-    }
+  const rec = data as Record<string, unknown>;
+  const looksLikeWilaya =
+    'wilaya_id' in rec || 'express_home' in rec || 'express_desk' in rec ||
+    'home_fee' in rec || 'desk_fee' in rec || 'per_commune' in rec;
+  if (looksLikeWilaya) {
+    const id = Number(rec.wilaya_id ?? keyHint);
+    if (Number.isFinite(id) && id >= WILAYA_MIN && id <= WILAYA_MAX) out.set(id, extractFees(rec));
     return;
   }
-  for (const [k, child] of Object.entries(rec)) collectFees(child, out, k);
+  for (const [k, child] of Object.entries(rec)) {
+    const parsedKey = Number(k);
+    collectFees(child, out, Number.isFinite(parsedKey) ? parsedKey : undefined);
+  }
+}
+
+/** One-shot fees fetch: GET /v1/fees/?from_wilaya_id=N (replacement for the retired /v1/deliveryfees/). */
+async function fetchFeesOnce(senderWilayaId: number, headers: Record<string, string>): Promise<Map<number, FeeEntry>> {
+  const out = new Map<number, FeeEntry>();
+  const res = await fetch(`${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}`, { headers, signal: AbortSignal.timeout(25000), cache: 'no-store' });
+  if (res.ok) {
+    const data = await res.json().catch(() => null);
+    collectFees(data, out);
+    return out;
+  }
+  // Some Yalidine plans require an explicit to_wilaya_id — treat as empty so the caller batches.
+  if ([400, 404, 422].includes(res.status)) return out;
+  throw new Error(`Yalidine fees request failed (HTTP ${res.status}).`);
+}
+
+/** Fallback for plans that require to_wilaya_id: fetch wilayas 1..58 in parallel batches of 10 (rate-limit friendly). */
+async function fetchFeesInBatches(senderWilayaId: number, headers: Record<string, string>): Promise<Map<number, FeeEntry>> {
+  const out = new Map<number, FeeEntry>();
+  for (let start = WILAYA_MIN; start <= WILAYA_MAX; start += 10) {
+    const ids = Array.from({ length: Math.min(10, WILAYA_MAX - start + 1) }, (_, i) => start + i);
+    const results = await Promise.all(ids.map(async (toWilayaId) => {
+      const res = await fetch(`${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}&to_wilaya_id=${toWilayaId}`, { headers, signal: AbortSignal.timeout(25000), cache: 'no-store' });
+      if (!res.ok) return null; // one missing wilaya must not fail the whole sync
+      const data = await res.json().catch(() => null);
+      const fees = new Map<number, FeeEntry>();
+      collectFees(data, fees, toWilayaId);
+      return fees;
+    }));
+    results.forEach((fees) => fees?.forEach((value, key) => out.set(key, value)));
+    if (start + 10 <= WILAYA_MAX) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return out;
 }
 
 export async function POST() {
@@ -58,26 +137,24 @@ export async function POST() {
   const senderWilayaId = Number(settings?.sender_wilaya_id) || 16;
 
   const headers = { 'X-API-ID': apiId, 'X-API-TOKEN': apiToken, Accept: 'application/json' };
-  let feesRaw: unknown;
   let communesRaw: unknown;
   let centersRaw: unknown;
+  let feesByWilaya: Map<number, FeeEntry>;
   try {
-    const [feesRes, communesRes, centersRes] = await Promise.all([
-      fetch(`${YALIDINE_BASE}/deliveryfees/?from_wilaya_id=${senderWilayaId}`, { headers, signal: AbortSignal.timeout(25000), cache: 'no-store' }),
+    const [communesRes, centersRes] = await Promise.all([
       fetch(`${YALIDINE_BASE}/communes/?page_size=2000`, { headers, signal: AbortSignal.timeout(25000), cache: 'no-store' }),
       fetch(`${YALIDINE_BASE}/centers/?page_size=500`, { headers, signal: AbortSignal.timeout(25000), cache: 'no-store' }),
     ]);
-    if (!feesRes.ok) return NextResponse.json({ error: `Yalidine deliveryfees request failed (HTTP ${feesRes.status}).` }, { status: 502 });
     if (!communesRes.ok) return NextResponse.json({ error: `Yalidine communes request failed (HTTP ${communesRes.status}).` }, { status: 502 });
     if (!centersRes.ok) return NextResponse.json({ error: `Yalidine centers request failed (HTTP ${centersRes.status}).` }, { status: 502 });
-    [feesRaw, communesRaw, centersRaw] = await Promise.all([feesRes.json(), communesRes.json(), centersRes.json()]);
+    [communesRaw, centersRaw] = await Promise.all([communesRes.json(), centersRes.json()]);
+
+    // 1) Per-wilaya delivery fees from /v1/fees/ — /v1/deliveryfees/ is retired (HTTP 410 Gone)
+    feesByWilaya = await fetchFeesOnce(senderWilayaId, headers);
+    if (feesByWilaya.size === 0) feesByWilaya = await fetchFeesInBatches(senderWilayaId, headers);
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Yalidine request failed.' }, { status: 502 });
   }
-
-  // 1) Per-wilaya delivery fees (from the configured sender wilaya)
-  const feesByWilaya = new Map<number, FeeEntry>();
-  collectFees(feesRaw, feesByWilaya);
 
   // 2) Official communes grouped by wilaya_id
   const communesByWilaya = new Map<number, CommuneEntry[]>();
