@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="300" height="400" role="img" aria-label="Abaya Noir — RAMADAN">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FAF8F5"/>
+      <stop offset="1" stop-color="#EAE0CC"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.16"/>
+    </linearGradient>
+    <clipPath id="gownClip"><path d="M150 78 C 135 78 123 85 115 96 L 76.0 358 L 224.0 358 L 185 96 C 177 85 165 78 150 78 Z"/></clipPath>
+  </defs>
+  <rect width="300" height="400" fill="url(#bg)"/>
+  <rect x="8" y="8" width="284" height="384" fill="none" stroke="#D4AF37" stroke-width="1.2" opacity="0.75"/>
+  <ellipse cx="150" cy="57" rx="18.5" ry="22" fill="#0B0B0B" stroke="#0B0B0B" stroke-opacity="0.25" stroke-width="1.2"/>
+  <path d="M131 74 L 116 104 L 184 104 L 169 74 Z" fill="#0B0B0B" stroke="#0B0B0B" stroke-opacity="0.2" stroke-width="1"/>
+  <path d="M117 98 C 103.0 150 95.0 214 91.0 266 L 113.0 273 C 119.0 220 124 158 131 110 Z" fill="#0B0B0B" stroke="#0B0B0B" stroke-opacity="0.25" stroke-width="1.2"/>
+  <g transform="matrix(-1 0 0 1 300 0)"><path d="M117 98 C 103.0 150 95.0 214 91.0 266 L 113.0 273 C 119.0 220 124 158 131 110 Z" fill="#0B0B0B" stroke="#0B0B0B" stroke-opacity="0.25" stroke-width="1.2"/></g>
+  <path d="M150 78 C 135 78 123 85 115 96 L 76.0 358 L 224.0 358 L 185 96 C 177 85 165 78 150 78 Z" fill="#0B0B0B" stroke="#0B0B0B" stroke-opacity="0.3" stroke-width="1.4"/>
+  <path d="M150 78 C 135 78 123 85 115 96 L 76.0 358 L 224.0 358 L 185 96 C 177 85 165 78 150 78 Z" fill="url(#sheen)" clip-path="url(#gownClip)"/>
+  <path d="M134 92 Q150 104 166 92" stroke="#D4AF37" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <path d="M161 146 A 15 15 0 1 0 161 178 A 11.5 11.5 0 1 1 161 146 Z" fill="#D4AF37"/><circle cx="176" cy="152" r="2.4" fill="#D4AF37"/>
+  <text x="20" y="31" font-family="Georgia, 'Times New Roman', serif" font-size="12" letter-spacing="1.5" fill="#A8862A">Noir</text>
+  <text x="280" y="31" text-anchor="end" font-family="Georgia, 'Times New Roman', serif" font-size="9" letter-spacing="2.5" fill="#8A7A45">MADE IN UAE</text>
+  <text x="150" y="385" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="9.5" letter-spacing="3.2" fill="#A8862A">ALINE ABAYA COUTURE</text>
+</svg>

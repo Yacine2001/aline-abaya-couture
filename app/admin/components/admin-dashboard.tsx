@@ -5,15 +5,15 @@ import { useRouter } from 'next/navigation';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { WILAYAS } from '@/lib/admin/wilayas';
 import { ImageUpload } from './image-upload';
-import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, Check, ChevronDown, CircleDollarSign, ClipboardList, Image as ImageIcon, LogOut, MapPinned, Package, Pencil, Plus, Search, ShieldCheck, Trash2, Truck, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, Check, ChevronDown, CircleDollarSign, ClipboardList, Image as ImageIcon, LogOut, MapPinned, Package, Pencil, Plus, Search, ShieldCheck, Sparkles, Tag, Trash2, Truck, X } from 'lucide-react';
 
 type Status = 'pending' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled';
 type DbOrder = { id: string; order_number: number; customer_name: string; phone?: string; customer_phone?: string; wilaya_code: number; wilaya_name?: string; commune: string; delivery_type: 'home'|'desk'; items: any; subtotal_dzd: number; shipping_dzd: number; total_dzd: number; status: string; tracking_code?: string | null; tracking_number?: string | null; created_at: string };
 type DbProduct = { id: string; title_fr: string; title_ar: string; description_fr: string; description_ar: string; price_dzd: number; original_price_dzd?: number | null; old_price_dzd?: number | null; category_id: string; sizes: string[]; colors?: any[]; color_variants?: any[]; in_stock: boolean; created_at: string };
 type DbBanner = { id: string; image_url: string; title_fr: string; title_ar: string; subtitle_fr?: string; subtitle_ar?: string; link_url?: string; link_slug?: string; is_active: boolean };
-type Category = { id: string; name_fr: string; name_ar: string; slug: string };
+type Category = { id: string; name_fr: string; name_ar: string; slug: string; sort_order?: number; is_active: boolean };
 type DbRate = { wilaya_code: number; wilaya_name_fr: string; wilaya_name_ar: string; home_price_dzd: number; desk_price_dzd: number; is_active: boolean };
-type Tab = 'orders'|'catalog'|'banners'|'shipping';
+type Tab = 'orders'|'categories'|'catalog'|'banners'|'shipping';
 type Range = 'today'|'yesterday'|'7days'|'month'|'custom';
 type ColorForm = { name_fr: string; name_ar: string; hex: string; images: string };
 const statuses: Status[] = ['pending','confirmed','shipped','delivered','cancelled'];
@@ -35,6 +35,112 @@ function dateBounds(range: Range, from: string, to: string) {
 }
 function growth(current: number, previous: number) { if (!previous) return current ? '+100%' : '0%'; const pct = Math.round(((current-previous)/Math.abs(previous))*100); return `${pct > 0 ? '+' : ''}${pct}%`; }
 function csvCell(value: unknown) { return `"${String(value ?? '').replaceAll('"','""')}"`; }
+/* Strict LTR isolation for plain numbers displayed in the dashboard */
+function Num({ children }: { children: React.ReactNode }) {
+  return <span dir="ltr" style={{ unicodeBidi: 'isolate' }}>{children}</span>;
+}
+function slugify(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/* ——— Demo boutique seed: 4 UAE categories, 6 abayas, 8 reviews ——— */
+const DEMO_CATEGORIES = [
+  { slug: 'abayas-broderie-doree', name_fr: 'Abayas Broderie Dorée', name_ar: 'عبايات بتطريز ذهبي', sort_order: 10, is_active: true },
+  { slug: 'abayas-soie-nidha', name_fr: 'Abayas Soie & Nidha', name_ar: 'عبايات حرير ونشيدة', sort_order: 20, is_active: true },
+  { slug: 'ensembles-kimono-abaya', name_fr: 'Ensembles Kimono & Abaya', name_ar: 'أطقم كيمونو وعباية', sort_order: 30, is_active: true },
+  { slug: 'abayas-ramadan-soiree', name_fr: 'Abayas Ramadan & Soirée', name_ar: 'عبايات رمضان والسهرة', sort_order: 40, is_active: true },
+];
+type DemoColor = { name_fr: string; name_ar: string; hex: string; img: string };
+type DemoProduct = { catSlug: string; title_fr: string; title_ar: string; description_fr: string; description_ar: string; price_dzd: number; old_price_dzd: number; sort_order: number; colors: DemoColor[] };
+const DEMO_PRODUCTS: DemoProduct[] = [
+  {
+    catSlug: 'abayas-broderie-doree', sort_order: 10,
+    title_fr: 'Abaya Broderie Dorée Noor', title_ar: 'عباية تطريز ذهبي نور',
+    description_fr: 'Abaya royale en soie nidha avec broderie or le long des manches et du col, doublure fluide et coupe droite. Confectionnée aux Émirats 🇦🇪.',
+    description_ar: 'عباية ملكية من نسيج النشيدة مع تطريز ذهبي على الأكمام والياقة، بطانة انسيابية وقصّة مستقيمة. صُنعت في الإمارات 🇦🇪.',
+    price_dzd: 12500, old_price_dzd: 14700,
+    colors: [
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/noor-noir.svg' },
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/noor-emeraude.svg' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/noor-rubis.svg' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/noor-argent.svg' },
+    ],
+  },
+  {
+    catSlug: 'abayas-broderie-doree', sort_order: 20,
+    title_fr: 'Abaya Broderie Wafa', title_ar: 'عباية تطريز وفاء',
+    description_fr: 'Abaya droite en crêpe nidha, broderie or discrète sur le devant et passepoil doré. Doublure respirante, idéale au quotidien. Fabriquée aux Émirats 🇦🇪.',
+    description_ar: 'عباية مستقيمة من كريب النشيدة مع تطريز ذهبي خفيف في الأمام وحاشية ذهبية. بطانة متنفّسة، مثالية للاستخدام اليومي. صُنعت في الإمارات 🇦🇪.',
+    price_dzd: 15500, old_price_dzd: 19900,
+    colors: [
+      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/wafa-marron.svg' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/wafa-turquoise.svg' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/wafa-noir.svg' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/wafa-rubis.svg' },
+    ],
+  },
+  {
+    catSlug: 'abayas-soie-nidha', sort_order: 10,
+    title_fr: 'Abaya Soie & Nidha Layla', title_ar: 'عباية حرير ونشيدة ليلى',
+    description_fr: 'Abaya fluide en soie nidha avec ceinture dorée amovible, manches légèrement évasées et tombé impeccable. Une pièce signature des ateliers d’Abou Dabi 🇦🇪.',
+    description_ar: 'عباية انسيابية من حرير النشيدة مع حزام ذهبي قابل للفك، أكمام واسعة قليلاً ونسجم مثالي. قطعة مميزة من ورش أبوظبي 🇦🇪.',
+    price_dzd: 14800, old_price_dzd: 18000,
+    colors: [
+      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/layla-marron.svg' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/layla-rose.svg' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/layla-turquoise.svg' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/layla-noir.svg' },
+    ],
+  },
+  {
+    catSlug: 'ensembles-kimono-abaya', sort_order: 10,
+    title_fr: 'Ensemble Kimono & Abaya Amira', title_ar: 'طقم كيمونو وعباية أميرة',
+    description_fr: 'Ensemble deux pièces : kimono long à manches larges et abaya assortie, ceinture nouée dorée. Tissu léger premium, finitions émiraties soignées 🇦🇪.',
+    description_ar: 'طقم قطعتين: كيمونو طويل بأكمام واسعة وعباية متناسقة مع حزام ذهبي مربوط. قماش فاخر خفيف وتشطيبات إماراتية أنيقة 🇦🇪.',
+    price_dzd: 16900, old_price_dzd: 21100,
+    colors: [
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/amira-emeraude.svg' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/amira-turquoise.svg' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/amira-rose.svg' },
+    ],
+  },
+  {
+    catSlug: 'abayas-ramadan-soiree', sort_order: 10,
+    title_fr: 'Abaya Ramadan Sabr', title_ar: 'عباية رمضان صبر',
+    description_fr: 'Abaya légère en tissu nidha respirant, parfaite pour les soirées de Ramadan et les Iftar. Coupe fluide, broderie fine et lavage facile 🇦🇪.',
+    description_ar: 'عباية خفيفة من قماش النشيدة المتنفّس، مثالية لأمسيات رمضان والعشاء. قصّة انسيابية وتطريز رفيع وسهلة الغسل 🇦🇪.',
+    price_dzd: 11900, old_price_dzd: 14900,
+    colors: [
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/sabr-noir.svg' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/sabr-argent.svg' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/sabr-rubis.svg' },
+    ],
+  },
+  {
+    catSlug: 'abayas-ramadan-soiree', sort_order: 20,
+    title_fr: 'Abaya Soirée Dunar', title_ar: 'عباية سهرة دنار',
+    description_fr: 'Abaya de soirée premium avec dégradé satiné, reflets dorés et coupe cintrée. La pièce des mariages et des grandes occasions, confectionnée aux Émirats 🇦🇪.',
+    description_ar: 'عباية سهرة فاخرة بلمسة ساتان متوهجة وتفاصيل ذهبية وقصّة محتضنة. القطعة للحفلات والمناسبات الكبرى، صُنعت في الإمارات 🇦🇪.',
+    price_dzd: 18900, old_price_dzd: 25200,
+    colors: [
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/dunar-noir.svg' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/dunar-argent.svg' },
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/dunar-emeraude.svg' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/dunar-rose.svg' },
+    ],
+  },
+];
+type DemoReview = { title_fr: string; name: string; wilaya: string; rating: number; comment: string };
+const DEMO_REVIEWS: DemoReview[] = [
+  { title_fr: 'Abaya Broderie Dorée Noor', name: 'Amina K.', wilaya: 'Alger', rating: 5, comment: 'Coupe impeccable et broderie magnifique. Livrée à Alger en 2 jours.' },
+  { title_fr: 'Abaya Broderie Dorée Noor', name: 'Nadia M.', wilaya: 'Alger', rating: 4, comment: 'Très belle qualité, le 54 est parfait. Je recommande.' },
+  { title_fr: 'Abaya Broderie Wafa', name: 'Yasmine B.', wilaya: 'Oran', rating: 5, comment: 'L’abaya est encore plus belle en vrai, livraison Oran rapide.' },
+  { title_fr: 'Abaya Soie & Nidha Layla', name: 'Sara H.', wilaya: 'Sétif', rating: 5, comment: 'Soie douce et brillante, très élégante pour le travail.' },
+  { title_fr: 'Abaya Soie & Nidha Layla', name: 'Lina T.', wilaya: 'Constantine', rating: 5, comment: 'المقاس ممتاز والتوصيل سريع، شكرًا لكم.' },
+  { title_fr: 'Ensemble Kimono & Abaya Amira', name: 'Meriem A.', wilaya: 'Oran', rating: 5, comment: 'Kimono superbe, j’adore le vert émeraude.' },
+  { title_fr: 'Abaya Ramadan Sabr', name: 'Rachida B.', wilaya: 'Constantine', rating: 5, comment: 'Légère et confortable, parfaite pour Ramadan. Mabrouk !' },
+  { title_fr: 'Abaya Soirée Dunar', name: 'Amel Z.', wilaya: 'Sétif', rating: 5, comment: 'Parfaite pour les soirées, livraison rapide à Sétif.' },
+];
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -66,7 +172,7 @@ export default function AdminDashboard() {
       supabase.from('orders').select('*').order('created_at', { ascending: false }),
       supabase.from('products').select('*').order('created_at', { ascending: false }),
       supabase.from('banners').select('*').order('is_active', { ascending: false }),
-      supabase.from('categories').select('id,name_fr,name_ar,slug').order('sort_order'),
+      supabase.from('categories').select('id,name_fr,name_ar,slug,sort_order,is_active').order('sort_order'),
       supabase.from('shipping_rates').select('*').order('wilaya_code'),
     ]);
     const failure = orderRes.error || productRes.error || bannerRes.error || categoryRes.error || rateRes.error;
@@ -122,7 +228,7 @@ export default function AdminDashboard() {
   };
 
   const tabs: { id:Tab; label:string; icon: typeof ClipboardList }[] = [
-    { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison · 58 wilayas', icon:MapPinned },
+    { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'categories', label:'Catégories', icon:Tag }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison · 58 wilayas', icon:MapPinned },
   ];
   const dateFilters: Range[] = ['today','yesterday','7days','month','custom'];
 
@@ -160,6 +266,7 @@ export default function AdminDashboard() {
             </tbody></table></div>
           </section>
         </>}
+        {tab==='categories'&&<CategoriesPanel categories={categories} products={products} supabase={supabase} flash={flash} onRefresh={()=>void loadData()} />}
         {tab==='catalog'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Gestion boutique</p><h2 className="mt-1 font-serif text-[29px]">Catalogue produits</h2><p className="mt-1 text-[11px] text-[#9A948A]">{products.length} produits dans votre boutique</p></div><button onClick={()=>setProductModal('new')} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-3 text-[11px] font-bold text-[#0B0B0B]"><Plus size={15}/>Nouveau produit</button></div><div className="admin-panel overflow-hidden"><div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">{products.map((p)=><article key={p.id} className="rounded-xl border border-[#2A2A2A] bg-[#0F0F0F] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{p.title_fr}</h3><p className="mt-1 truncate text-[11px] text-[#9A948A]" dir="rtl">{p.title_ar}</p></div><span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${p.in_stock?'bg-[#143323] text-[#6FD39A]':'bg-[#3A1B17] text-[#E88F80]'}`}>{p.in_stock?'En stock':'Épuisé'}</span></div><div className="mt-4 flex items-end justify-between"><div><b dir="ltr" style={{ unicodeBidi: 'isolate' }} className="block text-[13px] tabular-nums">{money(Number(p.price_dzd))}</b><span className="mt-1 block text-[9px] text-[#9A948A]">{categories.find(c=>c.id===p.category_id)?.name_fr??'Sans catégorie'} · {(p.color_variants ?? p.colors ?? []).length} couleur(s)</span></div><div className="flex gap-1.5"><button onClick={()=>setProductModal(p)} className="rounded-lg border border-[#2E2E2E] p-2 hover:bg-[#1C1C1C]" title="Modifier"><Pencil size={14}/></button><button onClick={()=>void (async()=>{if(!supabase||!confirm(`Supprimer « ${p.title_fr} » ?`))return; const {error}=await supabase.from('products').delete().eq('id',p.id); if(error)flash(error.message);else{setProducts(x=>x.filter(y=>y.id!==p.id));flash('Produit supprimé.')}})()} className="rounded-lg border border-[#2E2E2E] p-2 text-[#E88F80] hover:bg-[#3A1B17]" title="Supprimer"><Trash2 size={14}/></button></div></div></article>)}{products.length===0&&<div className="col-span-full py-16 text-center text-[12px] text-[#9A948A]">Aucun produit pour le moment.</div>}</div></div></section>}
         {tab==='banners'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Accueil de la boutique</p><h2 className="mt-1 font-serif text-[29px]">Bannières hero</h2><p className="mt-1 text-[11px] text-[#9A948A]">Gérez le carrousel principal en français et en arabe.</p></div><button onClick={()=>setBannerModal('new')} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-3 text-[11px] font-bold text-[#0B0B0B]"><Plus size={15}/>Ajouter une bannière</button></div><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{banners.map((b)=><article key={b.id} className="admin-panel overflow-hidden"><div className="relative h-[180px] bg-[#0F0F0F]"><img src={b.image_url} alt="" className="h-full w-full object-cover"/><span className={`absolute start-3 top-3 rounded-full px-2.5 py-1 text-[9px] font-bold ${b.is_active?'bg-[#D4AF37] text-[#0B0B0B]':'bg-[#161616]/90 text-[#C9C4BB]'}`}>{b.is_active?'Active':'Inactive'}</span></div><div className="p-4"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{b.title_fr}</h3><p dir="rtl" className="mt-1 truncate text-[12px] text-[#9A948A]">{b.title_ar}</p><p className="mt-2 text-[9px] text-[#9A948A]">Lien catégorie : {b.link_url ?? b.link_slug ?? '—'}</p></div><button onClick={()=>setBannerModal(b)} className="rounded-lg border border-[#2E2E2E] p-2 hover:bg-[#1C1C1C]" title="Modifier"><Pencil size={14}/></button></div><div className="mt-3 flex items-center justify-between border-t border-[#2A2A2A] pt-3"><span className="text-[10px] text-[#9A948A]">Afficher sur la boutique</span><button onClick={()=>void (async()=>{if(!supabase)return;const {error}=await supabase.from('banners').update({is_active:!b.is_active}).eq('id',b.id);if(error)flash(error.message);else{setBanners(x=>x.map(y=>y.id===b.id?{...y,is_active:!y.is_active}:y));flash('État de la bannière mis à jour.')}})()} className={`relative h-6 w-11 rounded-full transition ${b.is_active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${b.is_active?'end-1':'start-1'}`}/></button></div><button onClick={()=>void (async()=>{if(!supabase||!confirm('Supprimer cette bannière ?'))return;const {error}=await supabase.from('banners').delete().eq('id',b.id);if(error)flash(error.message);else{setBanners(x=>x.filter(y=>y.id!==b.id));flash('Bannière supprimée.')}})()} className="mt-3 flex items-center gap-1 text-[10px] font-semibold text-[#E88F80]"><Trash2 size={13}/>Supprimer</button></div></article>)}{banners.length===0&&<div className="admin-panel col-span-full py-16 text-center text-[12px] text-[#9A948A]">Aucune bannière créée. Ajoutez une image hero pour l’accueil.</div>}</div></section>}
         {tab==='shipping'&&<section><div className="mb-5"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#D4AF37]">Tarification nationale</p><h2 className="mt-1 font-serif text-[29px]">Tarifs de livraison</h2><p className="mt-1 text-[11px] text-[#9A948A]">Modifiez les tarifs à domicile et stop desk des 58 wilayas.</p></div><div className="admin-panel overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2A2A] px-4 py-3"><span className="text-[11px] font-semibold">58 wilayas</span><span className="flex items-center gap-1 text-[9px] text-[#9A948A]"><Truck size={13}/> Tarifs en DZD · valeurs actives visibles sur la boutique</span></div><div className="overflow-x-auto"><table className="admin-table min-w-[780px]"><thead><tr><th>Code</th><th>Wilaya</th><th>À domicile (DA)</th><th>Stop desk (DA)</th><th>Active</th><th></th></tr></thead><tbody>{WILAYAS.map((w)=>{const draft=rateDrafts[w.code]??{home:'0',desk:'0',active:true};return <tr key={w.code}><td className="font-bold">{String(w.code).padStart(2,'0')}</td><td><span className="font-semibold">{w.fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#9A948A]">{w.ar}</span></td><td><input inputMode="numeric" value={draft.home} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,home:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><input inputMode="numeric" value={draft.desk} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,desk:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><button onClick={()=>setRateDrafts(x=>({...x,[w.code]:{...draft,active:!draft.active}}))} className={`relative h-6 w-11 rounded-full transition ${draft.active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${draft.active?'end-1':'start-1'}`}/></button></td><td><button disabled={savingRate===w.code} onClick={()=>void saveRate(w)} className="rounded-lg border border-[#2E2E2E] px-3 py-2 text-[10px] font-bold hover:bg-[#1C1C1C] disabled:opacity-50">{savingRate===w.code?'…':'Enregistrer'}</button></td></tr>})}</tbody></table></div></div></section>}
@@ -176,11 +283,11 @@ function ProductEditor({ product, categories, onClose, onSaved }: { product: DbP
   const [titleFr,setTitleFr]=useState(product?.title_fr??''); const [titleAr,setTitleAr]=useState(product?.title_ar??'');
   const [descFr,setDescFr]=useState(product?.description_fr??''); const [descAr,setDescAr]=useState(product?.description_ar??'');
   const [price,setPrice]=useState(String(product?.price_dzd??'')); const [oldPrice,setOldPrice]=useState((product?.old_price_dzd ?? product?.original_price_dzd)==null?'':String(product?.old_price_dzd ?? product?.original_price_dzd));
-  const [categoryId,setCategoryId]=useState(product?.category_id??categories[0]?.id??''); const [sizes,setSizes]=useState((product?.sizes??[]).join(', ')); const [stock,setStock]=useState(product?.in_stock??true);
+  const [categoryId,setCategoryId]=useState(product?.category_id??categories.find((c) => c.is_active)?.id??''); const categoryOptions = categories.filter((c) => c.is_active || c.id === categoryId); const [sizes,setSizes]=useState((product?.sizes??[]).join(', ')); const [stock,setStock]=useState(product?.in_stock??true);
   const [colors,setColors]=useState<ColorForm[]>((product?.color_variants ?? product?.colors ?? []).map(c=>({name_fr:c.name_fr??'',name_ar:c.name_ar??'',hex:c.hex??'#D4AF37',images:(c.images??[]).join('\n')})));
   const save=async(e:React.FormEvent)=>{e.preventDefault();if(!supabase||uploading||busy)return;setBusy(true);setError('');const payload={title_fr:titleFr.trim(),title_ar:titleAr.trim(),description_fr:descFr.trim(),description_ar:descAr.trim(),price_dzd:Number(price),old_price_dzd:oldPrice?Number(oldPrice):null,category_id:categoryId,sizes:sizes.split(',').map(x=>x.trim()).filter(Boolean),color_variants:colors.filter(c=>c.name_fr||c.name_ar||c.images).map(c=>({name_fr:c.name_fr,name_ar:c.name_ar,hex:c.hex,images:c.images.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean)})),in_stock:stock};const result=product?await supabase.from('products').update(payload).eq('id',product.id).select().single():await supabase.from('products').insert(payload).select().single();setBusy(false);if(result.error){setError(result.error.message);return;}onSaved(result.data as DbProduct);};
   const label='mb-1.5 block text-[10px] font-semibold text-[#9A948A]';
-  return <div className="admin-modal-backdrop" onMouseDown={(e)=>e.currentTarget===e.target&&!uploading&&onClose()}><form onSubmit={save} className="admin-modal max-h-[92vh] overflow-y-auto"><div className="flex items-center justify-between border-b border-[#2A2A2A] px-5 py-4"><div><h2 className="font-serif text-[22px]">{product?'Modifier le produit':'Nouveau produit'}</h2><p className="mt-1 text-[10px] text-[#9A948A]">Informations catalogue bilingues et variantes.</p></div><button type="button" onClick={onClose} disabled={uploading} className="rounded-full p-2 hover:bg-[#1C1C1C]"><X size={17}/></button></div><div className="space-y-4 p-5"><div className="grid gap-3 sm:grid-cols-2"><label><span className={label}>Titre français *</span><input required className="admin-input" value={titleFr} onChange={e=>setTitleFr(e.target.value)}/></label><label><span className={label}>العنوان بالعربية *</span><input required dir="rtl" className="admin-input" value={titleAr} onChange={e=>setTitleAr(e.target.value)}/></label><label><span className={label}>Description française *</span><textarea required rows={3} className="admin-input resize-y" value={descFr} onChange={e=>setDescFr(e.target.value)}/></label><label><span className={label}>الوصف بالعربية *</span><textarea required dir="rtl" rows={3} className="admin-input resize-y" value={descAr} onChange={e=>setDescAr(e.target.value)}/></label></div><div className="grid gap-3 sm:grid-cols-3"><label><span className={label}>Prix DZD *</span><input required min="0" type="number" className="admin-input" value={price} onChange={e=>setPrice(e.target.value)}/></label><label><span className={label}>Ancien prix (optionnel)</span><input min="0" type="number" className="admin-input" value={oldPrice} onChange={e=>setOldPrice(e.target.value)}/></label><label><span className={label}>Catégorie *</span><select required className="admin-input" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{categories.map(c=><option key={c.id} value={c.id}>{c.name_fr}</option>)}</select></label></div><div><label className={label}>Tailles abaya · séparées par virgules</label><input className="admin-input" placeholder="52, 54, 56, 58, 60" value={sizes} onChange={e=>setSizes(e.target.value)}/></div><label className="flex items-center gap-2 text-[11px] font-semibold"><input type="checkbox" checked={stock} onChange={e=>setStock(e.target.checked)} className="accent-[#D4AF37]"/>En stock</label>
+  return <div className="admin-modal-backdrop" onMouseDown={(e)=>e.currentTarget===e.target&&!uploading&&onClose()}><form onSubmit={save} className="admin-modal max-h-[92vh] overflow-y-auto"><div className="flex items-center justify-between border-b border-[#2A2A2A] px-5 py-4"><div><h2 className="font-serif text-[22px]">{product?'Modifier le produit':'Nouveau produit'}</h2><p className="mt-1 text-[10px] text-[#9A948A]">Informations catalogue bilingues et variantes.</p></div><button type="button" onClick={onClose} disabled={uploading} className="rounded-full p-2 hover:bg-[#1C1C1C]"><X size={17}/></button></div><div className="space-y-4 p-5"><div className="grid gap-3 sm:grid-cols-2"><label><span className={label}>Titre français *</span><input required className="admin-input" value={titleFr} onChange={e=>setTitleFr(e.target.value)}/></label><label><span className={label}>العنوان بالعربية *</span><input required dir="rtl" className="admin-input" value={titleAr} onChange={e=>setTitleAr(e.target.value)}/></label><label><span className={label}>Description française *</span><textarea required rows={3} className="admin-input resize-y" value={descFr} onChange={e=>setDescFr(e.target.value)}/></label><label><span className={label}>الوصف بالعربية *</span><textarea required dir="rtl" rows={3} className="admin-input resize-y" value={descAr} onChange={e=>setDescAr(e.target.value)}/></label></div><div className="grid gap-3 sm:grid-cols-3"><label><span className={label}>Prix DZD *</span><input required min="0" type="number" className="admin-input" value={price} onChange={e=>setPrice(e.target.value)}/></label><label><span className={label}>Ancien prix (optionnel)</span><input min="0" type="number" className="admin-input" value={oldPrice} onChange={e=>setOldPrice(e.target.value)}/></label><label><span className={label}>Catégorie *</span><select required className="admin-input" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{categoryOptions.length===0&&<option value="" disabled>Sélectionnez une catégorie</option>}{categoryOptions.map(c=><option key={c.id} value={c.id}>{c.name_fr}{c.is_active?'':' (inactive)'}</option>)}</select></label></div><div><label className={label}>Tailles abaya · séparées par virgules</label><input className="admin-input" placeholder="52, 54, 56, 58, 60" value={sizes} onChange={e=>setSizes(e.target.value)}/></div><label className="flex items-center gap-2 text-[11px] font-semibold"><input type="checkbox" checked={stock} onChange={e=>setStock(e.target.checked)} className="accent-[#D4AF37]"/>En stock</label>
     <div className="border-t border-[#2A2A2A] pt-4"><div className="mb-3 flex items-center justify-between"><div><h3 className="text-[12px] font-bold">Variantes couleur</h3><p className="mt-1 text-[9px] text-[#9A948A]">Hex et une URL d’image par ligne.</p></div><button type="button" onClick={()=>setColors(x=>[...x,{name_fr:'',name_ar:'',hex:'#C8B49A',images:''}])} className="flex items-center gap-1 rounded-lg border border-[#2E2E2E] px-3 py-2 text-[10px] font-bold"><Plus size={13}/>Ajouter une couleur</button></div>{colors.map((c,i)=><div key={i} className="mb-3 rounded-xl border border-[#2A2A2A] bg-[#0F0F0F] p-3"><div className="mb-3 flex items-center justify-between"><span className="text-[10px] font-bold text-[#D4AF37]">Couleur {i+1}</span><button type="button" onClick={()=>setColors(x=>x.filter((_,n)=>n!==i))} disabled={uploading} className="text-[#E88F80]"><Trash2 size={14}/></button></div><div className="grid gap-2 sm:grid-cols-2"><input className="admin-input" placeholder="Nom FR" value={c.name_fr} onChange={e=>setColors(x=>x.map((v,n)=>n===i?{...v,name_fr:e.target.value}:v))}/><input dir="rtl" className="admin-input" placeholder="الاسم AR" value={c.name_ar} onChange={e=>setColors(x=>x.map((v,n)=>n===i?{...v,name_ar:e.target.value}:v))}/><div className="flex gap-2"><input type="color" value={c.hex} onChange={e=>setColors(x=>x.map((v,n)=>n===i?{...v,hex:e.target.value}:v))} className="h-10 w-12 rounded-lg border border-[#2E2E2E] bg-white p-1"/><input className="admin-input" value={c.hex} onChange={e=>setColors(x=>x.map((v,n)=>n===i?{...v,hex:e.target.value}:v))}/></div><div className="flex min-w-0 flex-wrap items-start gap-2"><textarea className="admin-input min-w-0 flex-1 resize-y" rows={2} placeholder="https://image… (une URL par ligne)" value={c.images} onChange={e=>setColors(x=>x.map((v,n)=>n===i?{...v,images:e.target.value}:v))}/><ImageUpload folder="products" multiple disabled={uploading} onUploadingChange={setUploading} urls={c.images.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean)} onAppend={url=>setColors(x=>x.map((v,n)=>n===i?{...v,images:[v.images.trim(),url].filter(Boolean).join('\n')}:v))} onRemove={index=>setColors(x=>x.map((v,n)=>n===i?{...v,images:v.images.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean).filter((_,j)=>j!==index).join('\n')}:v))}/></div></div></div>)}</div>{error&&<p className="rounded-lg border border-[#5B2B24] bg-[#2A1512] px-3 py-2 text-[11px] text-[#E88F80]">{error}</p>}</div><div className="flex justify-end gap-2 border-t border-[#2A2A2A] px-5 py-4"><button type="button" onClick={onClose} disabled={uploading} className="rounded-lg border border-[#2E2E2E] px-4 py-2.5 text-[11px] font-semibold">Annuler</button><button disabled={busy||uploading} className="rounded-lg bg-[#D4AF37] px-5 py-2.5 text-[11px] font-bold text-[#0B0B0B] disabled:opacity-50">{busy?'Enregistrement…':'Enregistrer'}</button></div></form></div>;
 }
 
@@ -190,4 +297,233 @@ function BannerEditor({ banner, onClose, onSaved }: { banner:DbBanner|null; onCl
   const save=async(e:React.FormEvent)=>{e.preventDefault();if(!supabase||uploading||busy)return;setBusy(true);setError('');const payload={image_url:image.trim(),title_fr:titleFr.trim(),title_ar:titleAr.trim(),subtitle_fr:subtitleFr.trim(),subtitle_ar:subtitleAr.trim(),link_url:slug.trim(),is_active:active};const result=banner?await supabase.from('banners').update(payload).eq('id',banner.id).select().single():await supabase.from('banners').insert(payload).select().single();setBusy(false);if(result.error)setError(result.error.message);else onSaved(result.data as DbBanner);};
   const label='mb-1.5 block text-[10px] font-semibold text-[#9A948A]';
   return <div className="admin-modal-backdrop" onMouseDown={e=>e.currentTarget===e.target&&!uploading&&onClose()}><form onSubmit={save} className="admin-modal max-w-[520px]"><div className="flex items-center justify-between border-b border-[#2A2A2A] px-5 py-4"><div><h2 className="font-serif text-[22px]">{banner?'Modifier la bannière':'Ajouter une bannière'}</h2><p className="mt-1 text-[10px] text-[#9A948A]">Le carrousel boutique utilise les bannières actives.</p></div><button type="button" onClick={onClose} disabled={uploading} className="rounded-full p-2 hover:bg-[#1C1C1C]"><X size={17}/></button></div><div className="space-y-3.5 p-5"><div><label className={label} htmlFor="banner-image">URL de l’image *</label><div className="flex flex-wrap items-start gap-2"><input id="banner-image" required type="url" className="admin-input min-w-0 flex-1" placeholder="https://…" value={image} onChange={e=>setImage(e.target.value)}/><ImageUpload folder="banners" disabled={uploading} onUploadingChange={setUploading} urls={image.trim()?[image.trim()]:[]} onAppend={setImage} onRemove={()=>setImage('')}/></div></div><div className="grid gap-3 sm:grid-cols-2"><label><span className={label}>Titre français *</span><input required className="admin-input" value={titleFr} onChange={e=>setTitleFr(e.target.value)}/></label><label><span className={label}>العنوان بالعربية *</span><input required dir="rtl" className="admin-input" value={titleAr} onChange={e=>setTitleAr(e.target.value)}/></label><label><span className={label}>Sous-titre français</span><input className="admin-input" placeholder="Livraison 58 wilayas…" value={subtitleFr} onChange={e=>setSubtitleFr(e.target.value)}/></label><label><span className={label}>العنوان الفرعي بالعربية</span><input dir="rtl" className="admin-input" placeholder="توصيل 58 ولاية…" value={subtitleAr} onChange={e=>setSubtitleAr(e.target.value)}/></label></div><label className="block"><span className={label}>Lien / slug de catégorie *</span><input required className="admin-input" placeholder="#catalogue" value={slug} onChange={e=>setSlug(e.target.value)}/></label><label className="flex items-center gap-2 text-[11px] font-semibold"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)} className="accent-[#D4AF37]"/>Bannière active</label>{error&&<p className="rounded-lg border border-[#5B2B24] bg-[#2A1512] px-3 py-2 text-[11px] text-[#E88F80]">{error}</p>}</div><div className="flex justify-end gap-2 border-t border-[#2A2A2A] px-5 py-4"><button type="button" onClick={onClose} disabled={uploading} className="rounded-lg border border-[#2E2E2E] px-4 py-2.5 text-[11px] font-semibold">Annuler</button><button disabled={busy||uploading} className="rounded-lg bg-[#D4AF37] px-5 py-2.5 text-[11px] font-bold text-[#0B0B0B] disabled:opacity-50">{busy?'Enregistrement…':'Enregistrer'}</button></div></form></div>;
+}
+
+
+/* ————————————————— Catégories (CRUD + boutique de démonstration) ————————————————— */
+function CategoriesPanel({ categories, products, supabase, flash, onRefresh }: {
+  categories: Category[]; products: DbProduct[]; supabase: ReturnType<typeof createSupabaseBrowserClient>;
+  flash: (message: string, tone?: 'ok'|'bad'|'info') => void; onRefresh: () => void | Promise<void>;
+}) {
+  const label = 'mb-1.5 block text-[10px] font-semibold text-[#9A948A]';
+  const [nameFr, setNameFr] = useState('');
+  const [nameAr, setNameAr] = useState('');
+  const [slug, setSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [sortOrder, setSortOrder] = useState('0');
+  const [active, setActive] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<Category | null>(null);
+  const [demoBusy, setDemoBusy] = useState<'fill'|'clear'|null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || saving) return;
+    if (!nameFr.trim() || !nameAr.trim() || !slug.trim()) return;
+    setSaving(true);
+    const { error } = await supabase.from('categories').insert({
+      name_fr: nameFr.trim(), name_ar: nameAr.trim(), slug: slug.trim(),
+      sort_order: Number(sortOrder) || 0, is_active: active,
+    });
+    setSaving(false);
+    if (error) { flash(error.message.includes('categories_slug_key') ? 'Ce slug existe déjà.' : error.message, 'bad'); return; }
+    setNameFr(''); setNameAr(''); setSlug(''); setSlugTouched(false); setSortOrder('0'); setActive(true);
+    await onRefresh();
+    flash('Catégorie ajoutée — visible immédiatement en boutique.');
+  };
+
+  const toggleActive = async (c: Category) => {
+    if (!supabase) return;
+    const { error } = await supabase.from('categories').update({ is_active: !c.is_active }).eq('id', c.id);
+    if (error) { flash(error.message, 'bad'); return; }
+    await onRefresh();
+    flash(`${c.name_fr} — ${!c.is_active ? 'activée en boutique' : 'masquée de la boutique'}.`);
+  };
+
+  const remove = async (c: Category) => {
+    if (!supabase) return;
+    const count = products.filter((p) => p.category_id === c.id).length;
+    if (!window.confirm(`Supprimer la catégorie « ${c.name_fr} » ?${count ? ` ${count} produit(s) seront désassociés (restent visibles sans catégorie).` : ''}`)) return;
+    const { error } = await supabase.from('categories').delete().eq('id', c.id);
+    if (error) { flash(error.message, 'bad'); return; }
+    await onRefresh();
+    flash('Catégorie supprimée.');
+  };
+
+  /* Demo seed: cleanup first (so re-running never hits the slug unique constraint) */
+  const clearDemoRows = async (): Promise<boolean> => {
+    if (!supabase) return false;
+    const { error: prodErr } = await supabase.from('products').delete().in('title_fr', DEMO_PRODUCTS.map((p) => p.title_fr));
+    if (prodErr) { flash(prodErr.message, 'bad'); return false; }
+    const { error: catErr } = await supabase.from('categories').delete().in('slug', DEMO_CATEGORIES.map((c) => c.slug));
+    if (catErr) { flash(catErr.message, 'bad'); return false; }
+    return true;
+  };
+
+  const fillDemo = async () => {
+    if (!supabase || demoBusy) return;
+    if (!window.confirm('Remplir la boutique avec les exemples UAE Abayas ? (4 catégories, 6 produits, 8 avis — remplace les exemples déjà présents)')) return;
+    setDemoBusy('fill');
+    try {
+      if (!(await clearDemoRows())) return;
+      const { data: catRows, error: catErr } = await supabase.from('categories').insert(DEMO_CATEGORIES).select('id,slug');
+      if (catErr) { flash(catErr.message, 'bad'); return; }
+      const idBySlug: Record<string, string> = {};
+      (catRows ?? []).forEach((r) => { idBySlug[r.slug] = r.id; });
+      const productRows = DEMO_PRODUCTS.map((p) => ({
+        category_id: idBySlug[p.catSlug] ?? null,
+        title_fr: p.title_fr, title_ar: p.title_ar,
+        description_fr: p.description_fr, description_ar: p.description_ar,
+        price_dzd: p.price_dzd, old_price_dzd: p.old_price_dzd,
+        sizes: ['52', '54', '56', '58', '60'],
+        color_variants: p.colors.map((c) => ({ name_fr: c.name_fr, name_ar: c.name_ar, hex: c.hex, images: [c.img] })),
+        in_stock: true, is_featured: false, sort_order: p.sort_order,
+      }));
+      const { data: prodRows, error: prodErr } = await supabase.from('products').insert(productRows).select('id,title_fr');
+      if (prodErr) { flash(prodErr.message, 'bad'); return; }
+      const idByTitle: Record<string, string> = {};
+      (prodRows ?? []).forEach((r) => { idByTitle[r.title_fr] = r.id; });
+      const reviewRows = DEMO_REVIEWS
+        .filter((r) => idByTitle[r.title_fr])
+        .map((r) => ({
+          product_id: idByTitle[r.title_fr], customer_name: r.name, wilaya_name: r.wilaya,
+          rating: r.rating, comment: r.comment, is_approved: true,
+        }));
+      if (reviewRows.length) {
+        const { error: revErr } = await supabase.from('product_reviews').insert(reviewRows);
+        if (revErr) { flash(revErr.message, 'bad'); return; }
+      }
+      await onRefresh();
+      flash('Boutique remplie : 4 catégories UAE, 6 abayas, 8 avis clients approuvés.');
+    } finally { setDemoBusy(null); }
+  };
+
+  const removeDemo = async () => {
+    if (!supabase || demoBusy) return;
+    if (!window.confirm('Supprimer les exemples ? (produits, avis associés et catégories de démonstration)')) return;
+    setDemoBusy('clear');
+    try {
+      if (!(await clearDemoRows())) return;
+      await onRefresh();
+      flash('Exemples supprimés. La boutique est prête pour vos vraies photos.');
+    } finally { setDemoBusy(null); }
+  };
+
+  return <>
+    <section>
+      <div className="mb-5">
+        <p className="text-[10px] font-bold uppercase tracking-[.16em] text-[#D4AF37]">Navigation boutique</p>
+        <h2 className="mt-1 font-serif text-[29px]">Catégories</h2>
+        <p className="mt-1 text-[11px] text-[#9A948A]"><Num>{categories.length}</Num> catégories · les catégories <b className="text-[#FAF8F5]">actives</b> apparaissent immédiatement dans les filtres de la boutique et dans la liste déroulante des produits.</p>
+      </div>
+
+      {/* Demo seed actions */}
+      <div className="mb-5 rounded-xl border border-[#D4AF37]/40 bg-[#161616] p-4 sm:p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-[#D4AF37]"><Sparkles size={13}/> Boutique de démonstration</p>
+            <h3 className="mt-1.5 font-serif text-[19px] text-[#FAF8F5]">Remplir avec des exemples (UAE Abayas)</h3>
+            <p className="mt-1 max-w-[560px] text-[11px] leading-5 text-[#9A948A]">Insère <Num>4</Num> catégories de luxe émiratis, <Num>6</Num> abayas bilingues (prix DZD remisés <Num>-15 %</Num> à <Num>-25 %</Num>, tailles <Num>52-60</Num>, variantes couleur avec photos <Num>3:4</Num>) et <Num>8</Num> avis clients d’Alger, Oran, Constantine et Sétif. Remplacez-les par vos vraies photos ensuite.</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <button disabled={!!demoBusy} onClick={()=>void fillDemo()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-3 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Sparkles size={15}/>{demoBusy==='fill'?'Insertion…':'Remplir avec des exemples (UAE Abayas)'}</button>
+            <button disabled={!!demoBusy} onClick={()=>void removeDemo()} className="flex items-center gap-2 rounded-lg border border-[#E88F80]/50 px-4 py-3 text-[11px] font-bold text-[#E88F80] transition hover:bg-[#3A1B17] disabled:opacity-50"><Trash2 size={15}/>{demoBusy==='clear'?'Suppression…':'Supprimer les exemples'}</button>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick add form */}
+      <form onSubmit={submit} className="mb-5 rounded-xl border border-[#2A2A2A] bg-[#161616] p-4 sm:p-5">
+        <p className="text-[10px] font-bold uppercase tracking-[.16em] text-[#D4AF37]">Nouvelle catégorie</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <label><span className={label}>Nom français *</span><input required className="admin-input" value={nameFr} placeholder="Abayas Broderie Dorée" onChange={(e)=>{setNameFr(e.target.value); if(!slugTouched) setSlug(slugify(e.target.value));}} /></label>
+          <label><span className={label}>الاسم بالعربية *</span><input required dir="rtl" className="admin-input" value={nameAr} placeholder="عبايات بتطريز ذهبي" onChange={(e)=>setNameAr(e.target.value)} /></label>
+          <label><span className={label}>Slug (URL) *</span><input required className="admin-input" value={slug} placeholder="abayas-broderie-doree" onChange={(e)=>{setSlugTouched(true); setSlug(slugify(e.target.value));}} /></label>
+          <label><span className={label}>Ordre d’affichage</span><input inputMode="numeric" className="admin-input" value={sortOrder} onChange={(e)=>setSortOrder(e.target.value)} /></label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-[11px] font-semibold text-[#FAF8F5]"><input type="checkbox" checked={active} onChange={(e)=>setActive(e.target.checked)} className="accent-[#D4AF37]" />Catégorie active (visible en boutique)</label>
+          <button disabled={saving} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Plus size={14}/>{saving?'Ajout…':'Ajouter la catégorie'}</button>
+        </div>
+      </form>
+
+      {/* List / table */}
+      <div className="admin-panel overflow-x-auto">
+        <table className="admin-table min-w-[760px]">
+          <thead><tr><th>Catégorie</th><th>Slug</th><th>Ordre</th><th>Produits</th><th>Active</th><th>Actions</th></tr></thead>
+          <tbody>
+            {categories.length===0 ? (
+              <tr><td colSpan={6} className="py-14 text-center text-[12px] text-[#9A948A]">Aucune catégorie pour le moment. Ajoutez-en une ci-dessus ou remplissez la boutique avec les exemples UAE.</td></tr>
+            ) : categories.map((c) => {
+              const count = products.filter((p) => p.category_id === c.id).length;
+              return <tr key={c.id}>
+                <td><span className="font-semibold text-[#FAF8F5]">{c.name_fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#9A948A]">{c.name_ar}</span></td>
+                <td><code className="rounded bg-[#1C1C1C] px-1.5 py-0.5 text-[10px] text-[#D4AF37]">{c.slug}</code></td>
+                <td><Num>{c.sort_order ?? 0}</Num></td>
+                <td><Num>{count}</Num></td>
+                <td>
+                  <button onClick={()=>void toggleActive(c)} aria-pressed={c.is_active} title={c.is_active?'Désactiver':'Activer'} className={`relative inline-block h-6 w-11 rounded-full transition ${c.is_active?'bg-[#D4AF37]':'bg-[#3A3A3A]'}`}>
+                    <span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${c.is_active?'end-1':'start-1'}`}/>
+                  </button>
+                </td>
+                <td className="whitespace-nowrap">
+                  <button onClick={()=>setEditing(c)} title="Modifier" className="rounded-lg border border-[#2E2E2E] p-2 text-[#FAF8F5] hover:bg-[#1C1C1C]"><Pencil size={14}/></button>{' '}
+                  <button onClick={()=>void remove(c)} title="Supprimer" className="rounded-lg border border-[#2E2E2E] p-2 text-[#E88F80] hover:bg-[#3A1B17]"><Trash2 size={14}/></button>
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {editing && <CategoryEditor category={editing} supabase={supabase} onClose={()=>setEditing(null)} onSaved={()=>{setEditing(null); void onRefresh(); flash('Catégorie mise à jour.');}} />}
+  </>;
+}
+
+function CategoryEditor({ category, supabase, onClose, onSaved }: { category: Category; supabase: ReturnType<typeof createSupabaseBrowserClient>; onClose: ()=>void; onSaved: ()=>void }) {
+  const label = 'mb-1.5 block text-[10px] font-semibold text-[#9A948A]';
+  const [nameFr, setNameFr] = useState(category.name_fr);
+  const [nameAr, setNameAr] = useState(category.name_ar);
+  const [slug, setSlug] = useState(category.slug);
+  const [sortOrder, setSortOrder] = useState(String(category.sort_order ?? 0));
+  const [active, setActive] = useState(category.is_active);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || busy) return;
+    if (!nameFr.trim() || !nameAr.trim() || !slug.trim()) return;
+    setBusy(true); setError('');
+    const { error: err } = await supabase.from('categories').update({
+      name_fr: nameFr.trim(), name_ar: nameAr.trim(), slug: slug.trim(),
+      sort_order: Number(sortOrder) || 0, is_active: active,
+    }).eq('id', category.id);
+    setBusy(false);
+    if (err) { setError(err.message.includes('categories_slug_key') ? 'Ce slug existe déjà.' : err.message); return; }
+    onSaved();
+  };
+
+  return <div className="admin-modal-backdrop" onMouseDown={(e)=>e.currentTarget===e.target&&!busy&&onClose()}>
+    <form onSubmit={save} className="admin-modal">
+      <div className="flex items-center justify-between border-b border-[#2A2A2A] px-5 py-4">
+        <div><h2 className="font-serif text-[22px]">Modifier la catégorie</h2><p className="mt-1 text-[10px] text-[#9A948A]">{category.slug}</p></div>
+        <button type="button" onClick={onClose} disabled={busy} className="rounded-full p-2 hover:bg-[#1C1C1C]"><X size={17}/></button>
+      </div>
+      <div className="space-y-4 p-5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label><span className={label}>Nom français *</span><input required className="admin-input" value={nameFr} onChange={(e)=>setNameFr(e.target.value)} /></label>
+          <label><span className={label}>الاسم بالعربية *</span><input required dir="rtl" className="admin-input" value={nameAr} onChange={(e)=>setNameAr(e.target.value)} /></label>
+          <label><span className={label}>Slug (URL) *</span><input required className="admin-input" value={slug} onChange={(e)=>setSlug(slugify(e.target.value))} /></label>
+          <label><span className={label}>Ordre d’affichage</span><input inputMode="numeric" className="admin-input" value={sortOrder} onChange={(e)=>setSortOrder(e.target.value)} /></label>
+        </div>
+        <label className="flex items-center gap-2 text-[11px] font-semibold"><input type="checkbox" checked={active} onChange={(e)=>setActive(e.target.checked)} className="accent-[#D4AF37]" />Catégorie active (visible en boutique)</label>
+        {error && <p className="rounded-lg border border-[#5C2A22] bg-[#3A1B17] px-3 py-2 text-[11px] text-[#E88F80]">{error}</p>}
+      </div>
+      <div className="flex justify-end gap-2 border-t border-[#2A2A2A] px-5 py-4">
+        <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border border-[#2E2E2E] px-4 py-2.5 text-[11px] font-semibold">Annuler</button>
+        <button disabled={busy} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{busy?'Enregistrement…':'Enregistrer'}</button>
+      </div>
+    </form>
+  </div>;
 }
