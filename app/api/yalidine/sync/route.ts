@@ -8,10 +8,12 @@ const YALIDINE_BASE = 'https://api.yalidine.app/v1';
 const WILAYA_MIN = 1;
 const WILAYA_MAX = 58;
 
-// Rate-limit safety: one request at a time, ≥450 ms apart, quota-aware back-off.
-const YALIDINE_MIN_INTERVAL_MS = 450;
-/** Paused before any subsequent call when `second-quota-left` is ≤ 1. */
-const SECOND_QUOTA_PAUSE_MS = 1200;
+// Rate-limit safety: quota-aware pacing — one request at a time, never parallel.
+type Pace = { minIntervalMs: number; lowSecondQuotaMs: number };
+/** Default pacing for the single-call steps (centers/communes): ≥450 ms apart. */
+const DEFAULT_PACE: Pace = { minIntervalMs: 450, lowSecondQuotaMs: 1200 };
+/** Chunked fees pacing: 250 ms between wilayas, 1100 ms when second-quota-left ≤ 1. */
+const FEES_CHUNK_PACE: Pace = { minIntervalMs: 250, lowSecondQuotaMs: 1100 };
 const RATE_LIMITED_RETRY_SECONDS = 60;
 
 /** Timestamp of the most recent Yalidine request (module scope → shared per isolate). */
@@ -89,36 +91,49 @@ function readQuotas(res: Response): Quotas {
   };
 }
 
+type YalidineCall =
+  | { rateLimited: false; res: Response; quotas: Quotas }
+  | { rateLimited: true; url: string; status: number; quotas: Quotas };
+
 /**
- * Quota-aware, rate-limit-safe fetch against api.yalidine.app.
- * - Callers must await one yalidineFetch at a time — never fire them in parallel.
- * - Enforces a minimum 450 ms gap between consecutive requests.
- * - After EVERY response the quota headers are read: if `second-quota-left` is
- *   ≤ 1 the helper sleeps 1200 ms before any subsequent call.
- * - HTTP 429 (or `minute-quota-left` = 0) → logs the exact endpoint URL + quota
- *   headers server-side and throws YalidineRateLimitedError, which POST() turns
- *   into `{ ok: false, rate_limited: true, retry_in_seconds: 60, quotas, error }`
- *   where `error` pinpoints the endpoint and the minute/hour quota values.
+ * Quota-aware, rate-limit-safe request against api.yalidine.app.
+ * - Callers must await one call at a time — never fire them in parallel.
+ * - Enforces `pace.minIntervalMs` between consecutive requests.
+ * - After EVERY response the quota headers are read: if `second-quota-left`
+ *   is ≤ 1 the helper sleeps `pace.lowSecondQuotaMs` before the next call.
+ * - HTTP 429 (or `minute-quota-left` = 0) → logs the exact endpoint URL +
+ *   quota headers and reports `rateLimited: true` (no throw) so chunked
+ *   callers can keep their saved progress and resume at the failed wilaya.
  */
-async function yalidineFetch(url: string, headers: Record<string, string>): Promise<Response> {
-  const gap = lastYalidineRequestAt + YALIDINE_MIN_INTERVAL_MS - Date.now();
+async function yalidineCall(url: string, headers: Record<string, string>, pace: Pace = DEFAULT_PACE): Promise<YalidineCall> {
+  const gap = lastYalidineRequestAt + pace.minIntervalMs - Date.now();
   if (gap > 0) await sleep(gap);
   lastYalidineRequestAt = Date.now();
 
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(30000), cache: 'no-store' });
   const quotas = readQuotas(res);
 
-  const rateLimited = res.status === 429 || quotas.minute_quota_left === 0;
-  if (rateLimited) {
+  if (res.status === 429 || quotas.minute_quota_left === 0) {
     // Exact endpoint + quota headers, so we can see which endpoint hit the limit.
     console.error(`[yalidine] rate limit on ${url} (HTTP ${res.status}) — quotas: ${JSON.stringify(quotas)}`);
-    throw new YalidineRateLimitedError(url, quotas);
+    return { rateLimited: true, url, status: res.status, quotas };
   }
 
   // Nearly exhausted per-second quota → pause before any subsequent call.
-  if (quotas.second_quota_left != null && quotas.second_quota_left <= 1) await sleep(SECOND_QUOTA_PAUSE_MS);
+  if (quotas.second_quota_left != null && quotas.second_quota_left <= 1) await sleep(pace.lowSecondQuotaMs);
 
-  return res;
+  return { rateLimited: false, res, quotas };
+}
+
+/**
+ * Throwing wrapper for the single-call steps (centers/communes): a rate limit
+ * becomes YalidineRateLimitedError → `{ ok: false, rate_limited: true,
+ * retry_in_seconds: 60, quotas, error }` with the exact endpoint diagnostic.
+ */
+async function yalidineFetch(url: string, headers: Record<string, string>): Promise<Response> {
+  const call = await yalidineCall(url, headers);
+  if (call.rateLimited) throw new YalidineRateLimitedError(call.url, call.quotas);
+  return call.res;
 }
 
 /** Next page URL when a payload reports `has_more` (follows `links.next` / `data.links.next`). */
@@ -223,7 +238,7 @@ function looksLikeWilayaRecord(rec: Record<string, unknown>): boolean {
  * Never invents a price: unparsed wilayas stay null so the caller keeps the
  * existing database values instead of falling back to a hardcoded default.
  */
-function parseFeesPayload(payload: unknown): FeesParseResult {
+function parseFeesPayload(payload: unknown, fallbackId?: number): FeesParseResult {
   const result: FeesParseResult = {
     fees: new Map(),
     communes: new Map(),
@@ -249,7 +264,7 @@ function parseFeesPayload(payload: unknown): FeesParseResult {
         .map((rec): [number | null, Record<string, unknown>] => [wilayaIdOf(rec), rec]);
     } else if (root.data && typeof root.data === 'object') {
       // Nested envelope ({ data: { "1": {…}, … } }) → recurse into it.
-      return parseFeesPayload(root.data);
+      return parseFeesPayload(root.data, fallbackId);
     } else if (looksLikeWilayaRecord(root)) {
       result.shape = 'single';
       pairs = [[wilayaIdOf(root), root]];
@@ -268,7 +283,7 @@ function parseFeesPayload(payload: unknown): FeesParseResult {
   if (pairs.length > 0) result.rawSample = Object.keys(pairs[0][1]);
 
   for (const [pairId, rec] of pairs) {
-    const id = pairId ?? wilayaIdOf(rec);
+    const id = pairId ?? wilayaIdOf(rec) ?? (fallbackId != null && pairs.length === 1 ? fallbackId : null);
     if (id == null || id < WILAYA_MIN || id > WILAYA_MAX) {
       result.skippedNoId += 1;
       continue;
@@ -356,6 +371,20 @@ export async function POST(request: Request) {
   const rawPage = Number(params.get('page') ?? 1);
   const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
 
+  // Chunked fees range for ?step=fees: start/end from query params, else JSON
+  // body, else the full 1..58 range.
+  let bodyRange: unknown = null;
+  if (step === 'fees') bodyRange = await request.json().catch(() => null);
+  const rangeValue = (key: 'start' | 'end', fallback: number): number => {
+    const fromQuery = params.has(key) ? Number(params.get(key)) : NaN;
+    const fromBody = bodyRange && typeof bodyRange === 'object' ? Number((bodyRange as Record<string, unknown>)[key]) : NaN;
+    const chosen = Number.isFinite(fromQuery) ? fromQuery : Number.isFinite(fromBody) ? fromBody : fallback;
+    return Math.min(WILAYA_MAX, Math.max(WILAYA_MIN, Math.floor(chosen)));
+  };
+  const rangeStart = rangeValue('start', WILAYA_MIN);
+  const rangeEnd = rangeValue('end', WILAYA_MAX);
+  const [feesStart, feesEnd] = rangeStart <= rangeEnd ? [rangeStart, rangeEnd] : [rangeEnd, rangeStart];
+
   const selectRates = async () => {
     const { data, error } = await supabase
       .from('shipping_rates')
@@ -380,77 +409,106 @@ export async function POST(request: Request) {
   };
 
   /**
-   * Step `fees` — EXACTLY ONE Yalidine call: GET /v1/fees/?from_wilaya_id=N.
-   * Parses wilaya tariffs AND extracts per_commune entries in the same pass
-   * (fees + communes saved together). Only when per_commune is completely
-   * absent does the browser fall back to ?step=communes (1 page per request).
+   * Step `fees` — chunked wilaya range: sequentially calls
+   * GET /v1/fees/?from_wilaya_id=N&to_wilaya_id=T for T = start..end with
+   * rate-limit-safe pacing (250 ms; 1100 ms when second-quota-left ≤ 1).
+   * Each wilaya is upserted the moment it is parsed, so on HTTP 429 /
+   * minute-quota-left = 0 the step returns immediately with
+   * `{ ok: false, rate_limited: true, failed_wilaya, updated_count }` and the
+   * UI resumes at `failed_wilaya` after 60 s. Only positive parsed fees are
+   * written — never hardcoded 800/500 defaults.
    */
-  const runFeesStep = async () => {
-    const url = `${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}`;
-    const res = await yalidineFetch(url, headers);
-    let payload: unknown = null;
-    if (res.ok) {
-      payload = await res.json().catch(() => null);
-    } else if (![400, 404, 422].includes(res.status)) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Yalidine fees request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
-    }
-
-    const parsed = parseFeesPayload(payload);
+  const runFeesStep = async (start: number, end: number): Promise<{ status: number; body: Record<string, unknown> }> => {
     const rates = await selectRates();
+    const rowByCode = new Map<number, (typeof rates)[number]>();
+    for (const r of rates) rowByCode.set(Number(r.wilaya_code), r);
 
-    // Split rows: wilayas with a parsed contract price get ALL FOUR fee columns
-    // written together; wilayas without one skip the fee columns entirely (their
-    // existing Supabase values are kept — no hardcoded 800/500 fallback).
-    const feeRows: Record<string, unknown>[] = [];
-    const communesOnlyRows: Record<string, unknown>[] = [];
-    for (const r of rates) {
-      const wid = Number(r.wilaya_id ?? r.wilaya_code);
-      const fee = parsed.fees.get(wid);
-      const communeList = parsed.communes.get(wid);
-      const communesValue: unknown[] = communeList && communeList.length > 0 ? communeList : ((r.communes as unknown[]) ?? []);
+    let updatedCount = 0;
+    let sampleAlger: Record<string, unknown> | null = null;
+    let firstRawSample: string[] = [];
+    let seen = 0;
+    let noPrice = 0;
+    let skippedNoId = 0;
+    const shapes = new Set<string>();
 
-      if (fee && (fee.home != null || fee.desk != null)) {
-        feeRows.push({
-          wilaya_code: r.wilaya_code,
-          home_price_dzd: fee.home ?? (r.home_price_dzd != null ? Number(r.home_price_dzd) : null),
-          desk_price_dzd: fee.desk ?? (r.desk_price_dzd != null ? Number(r.desk_price_dzd) : null),
-          home_fee_dzd: fee.home ?? (r.home_fee_dzd != null ? Number(r.home_fee_dzd) : null),
-          stopdesk_fee_dzd: fee.desk ?? (r.stopdesk_fee_dzd != null ? Number(r.stopdesk_fee_dzd) : null),
-          communes: communesValue,
-        });
-      } else if (communeList && communeList.length > 0) {
-        // No parsed price → fee columns untouched; only refresh the commune list.
-        communesOnlyRows.push({ wilaya_code: r.wilaya_code, communes: communesValue });
+    for (let toWilayaId = start; toWilayaId <= end; toWilayaId += 1) {
+      const url = `${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}&to_wilaya_id=${toWilayaId}`;
+      const call = await yalidineCall(url, headers, FEES_CHUNK_PACE);
+      if (call.rateLimited) {
+        return {
+          status: 429,
+          body: {
+            ok: false,
+            rate_limited: true,
+            failed_wilaya: toWilayaId,
+            updated_count: updatedCount,
+            retry_in_seconds: RATE_LIMITED_RETRY_SECONDS,
+            quotas: call.quotas,
+            error: rateLimitMessage(url, call.quotas),
+          },
+        };
+      }
+
+      const res = call.res;
+      let payload: unknown = null;
+      if (res.ok) {
+        payload = await res.json().catch(() => null);
+      } else if (![400, 404, 422].includes(res.status)) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`Yalidine fees request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
+      }
+
+      const parsed = parseFeesPayload(payload, toWilayaId);
+      seen += parsed.seen;
+      noPrice += parsed.noPrice;
+      skippedNoId += parsed.skippedNoId;
+      if (firstRawSample.length === 0) firstRawSample = parsed.rawSample;
+      if (parsed.shape !== 'empty') shapes.add(parsed.shape);
+
+      const fee = parsed.fees.get(toWilayaId);
+      const communeList = parsed.communes.get(toWilayaId);
+      const row = rowByCode.get(toWilayaId);
+      // Never a hardcoded fallback: only a wilaya with a valid positive numeric
+      // fee is updated (an unparsed half keeps its existing DB value).
+      if (!row || !fee || (fee.home == null && fee.desk == null)) continue;
+
+      const communesValue: unknown[] = communeList && communeList.length > 0 ? communeList : ((row.communes as unknown[]) ?? []);
+      await upsertRows([{
+        wilaya_code: row.wilaya_code,
+        home_price_dzd: fee.home ?? (row.home_price_dzd != null ? Number(row.home_price_dzd) : null),
+        desk_price_dzd: fee.desk ?? (row.desk_price_dzd != null ? Number(row.desk_price_dzd) : null),
+        home_fee_dzd: fee.home ?? (row.home_fee_dzd != null ? Number(row.home_fee_dzd) : null),
+        stopdesk_fee_dzd: fee.desk ?? (row.stopdesk_fee_dzd != null ? Number(row.stopdesk_fee_dzd) : null),
+        communes: communesValue,
+      }]);
+      updatedCount += 1;
+      if (toWilayaId === 16) {
+        // sample_alger — parsed contract prices for wilaya 16 (Alger).
+        sampleAlger = {
+          wilaya_code: row.wilaya_code,
+          home_price_dzd: fee.home,
+          desk_price_dzd: fee.desk,
+          home_fee_dzd: fee.home,
+          stopdesk_fee_dzd: fee.desk,
+          communes: communesValue.length,
+        };
       }
     }
 
-    if (feeRows.length > 0) await upsertRows(feeRows);
-    if (communesOnlyRows.length > 0) await upsertRows(communesOnlyRows);
-
-    const communesExtracted = Array.from(parsed.communes.values()).reduce((sum, list) => sum + list.length, 0);
-    const response: Record<string, unknown> = {
-      step: 'fees',
-      wilayas_synced: rates.length,
-      fees_synced: parsed.fees.size,
-      updated_count: feeRows.length,
-      communes_extracted: communesExtracted,
-      communes_synced: communesExtracted,
-    };
-    if (feeRows.length === 0) {
-      // Nothing was priced → hand the debugger the exact reason + a raw sample.
+    const body: Record<string, unknown> = { ok: true, step: 'fees', updated_count: updatedCount, sample_alger: sampleAlger };
+    if (updatedCount === 0) {
       const warnings: string[] = [];
-      if (parsed.shape === 'empty') {
-        warnings.push('Réponse /v1/fees/ vide ou non reconnue — aucun tarif à extraire, tarifs existants conservés.');
+      if (shapes.size === 0) {
+        warnings.push('Réponses /v1/fees/ vides ou non reconnues — aucun tarif à extraire, tarifs existants conservés.');
       } else {
-        warnings.push(`Aucun tarif positif parsé depuis /v1/fees/ (shape: ${parsed.shape}) — colonnes de tarifs existantes conservées.`);
+        warnings.push(`Aucun tarif positif parsé sur ${start}–${end} (shapes: ${Array.from(shapes).join(', ')}) — colonnes de tarifs existantes conservées.`);
       }
-      if (parsed.seen > 0 && parsed.noPrice > 0) warnings.push(`${parsed.noPrice}/${parsed.seen} wilaya(s) sans valeur > 0 dans express_home/express_desk.`);
-      if (parsed.skippedNoId > 0) warnings.push(`${parsed.skippedNoId} entrée(s) sans wilaya_id / to_wilaya_id valide.`);
-      response.warnings = warnings;
-      response.raw_sample = parsed.rawSample;
+      if (seen > 0 && noPrice > 0) warnings.push(`${noPrice}/${seen} wilaya(s) sans valeur > 0 dans express_home/express_desk.`);
+      if (skippedNoId > 0) warnings.push(`${skippedNoId} entrée(s) sans wilaya_id / to_wilaya_id valide.`);
+      body.warnings = warnings;
+      body.raw_sample = firstRawSample;
     }
-    return response;
+    return { status: 200, body };
   };
 
   /**
@@ -557,24 +615,23 @@ export async function POST(request: Request) {
   };
 
   try {
-    if (step === 'fees') return NextResponse.json({ ok: true, ...(await runFeesStep()) });
+    if (step === 'fees') {
+      const result = await runFeesStep(feesStart, feesEnd);
+      return NextResponse.json(result.body, { status: result.status });
+    }
     if (step === 'communes') return NextResponse.json({ ok: true, ...(await runCommunesStep()) });
     if (step === 'centers') return NextResponse.json({ ok: true, ...(await runCentersStep()) });
     if (step) {
       return NextResponse.json({ ok: false, error: `Unknown step "${step}". Use ?step=fees, ?step=communes or ?step=centers.` }, { status: 400 });
     }
-    // No step → fees (1 call) + communes page 1 only if per_commune was absent + centers page 1 (compat).
-    const fees = await runFeesStep();
-    let communesSynced = fees.communes_extracted;
-    if (communesSynced === 0) {
-      const communes = await runCommunesStep();
-      communesSynced = communes.communes_synced;
-    }
+    // No step → full-range chunked fees + centers page 1 (compat).
+    const fees = await runFeesStep(WILAYA_MIN, WILAYA_MAX);
+    if (fees.status !== 200) return NextResponse.json(fees.body, { status: fees.status });
     const centers = await runCentersStep();
     return NextResponse.json({
       ok: true,
-      wilayas_synced: fees.wilayas_synced,
-      communes_synced: communesSynced,
+      updated_count: fees.body.updated_count,
+      sample_alger: fees.body.sample_alger,
       centers_synced: centers.centers_synced,
     });
   } catch (error) {
