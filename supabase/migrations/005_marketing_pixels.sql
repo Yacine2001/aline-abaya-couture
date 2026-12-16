@@ -1,0 +1,4 @@
+ALTER TABLE public.courier_settings
+  ADD COLUMN IF NOT EXISTS meta_pixel_id TEXT DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS tiktok_pixel_id TEXT DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS pixel_enabled BOOLEAN NOT NULL DEFAULT true;
