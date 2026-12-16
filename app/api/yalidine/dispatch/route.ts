@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { getYalidineEnv } from '@/lib/yalidine-env';
 
 export const runtime = 'nodejs';
 
@@ -11,8 +12,7 @@ export async function POST(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
 
-  const apiId = process.env.YALIDINE_API_ID;
-  const apiToken = process.env.YALIDINE_API_TOKEN;
+  const { apiId, apiToken } = await getYalidineEnv();
   if (!apiId || !apiToken) {
     return NextResponse.json({ error: 'Yalidine is not configured: YALIDINE_API_ID / YALIDINE_API_TOKEN are missing.' }, { status: 503 });
   }
