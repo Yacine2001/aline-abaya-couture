@@ -60,10 +60,10 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'عباية ملكية من نسيج النشيدة مع تطريز ذهبي على الأكمام والياقة، بطانة انسيابية وقصّة مستقيمة. صُنعت في الإمارات 🇦🇪.',
     price_dzd: 12500, old_price_dzd: 14700,
     colors: [
-      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/noor-noir.svg' },
-      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/noor-emeraude.svg' },
-      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/noor-rubis.svg' },
-      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/noor-argent.svg' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/abaya-royale-noir.webp' },
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/abaya-royale-emeraude.webp' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/abaya-kimono-rubis.webp' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/abaya-soiree-argent.webp' },
     ],
   },
   {
@@ -73,10 +73,10 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'عباية مستقيمة من كريب النشيدة مع تطريز ذهبي خفيف في الأمام وحاشية ذهبية. بطانة متنفّسة، مثالية للاستخدام اليومي. صُنعت في الإمارات 🇦🇪.',
     price_dzd: 15500, old_price_dzd: 19900,
     colors: [
-      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/wafa-marron.svg' },
-      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/wafa-turquoise.svg' },
-      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/wafa-noir.svg' },
-      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/wafa-rubis.svg' },
+      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/abaya-papillon-marron.webp' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/abaya-kimono-turquoise.webp' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/abaya-royale-noir.webp' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/abaya-kimono-rubis.webp' },
     ],
   },
   {
@@ -86,10 +86,10 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'عباية انسيابية من حرير النشيدة مع حزام ذهبي قابل للفك، أكمام واسعة قليلاً ونسجم مثالي. قطعة مميزة من ورش أبوظبي 🇦🇪.',
     price_dzd: 14800, old_price_dzd: 18000,
     colors: [
-      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/layla-marron.svg' },
-      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/layla-rose.svg' },
-      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/layla-turquoise.svg' },
-      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/layla-noir.svg' },
+      { name_fr: 'Marron', name_ar: 'بني', hex: '#6B4A2E', img: '/demo/abaya-papillon-marron.webp' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/abaya-papillon-rose.webp' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/abaya-kimono-turquoise.webp' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/abaya-royale-noir.webp' },
     ],
   },
   {
@@ -99,9 +99,9 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'طقم قطعتين: كيمونو طويل بأكمام واسعة وعباية متناسقة مع حزام ذهبي مربوط. قماش فاخر خفيف وتشطيبات إماراتية أنيقة 🇦🇪.',
     price_dzd: 16900, old_price_dzd: 21100,
     colors: [
-      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/amira-emeraude.svg' },
-      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/amira-turquoise.svg' },
-      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/amira-rose.svg' },
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/abaya-royale-emeraude.webp' },
+      { name_fr: 'Turquoise', name_ar: 'فيروزي', hex: '#2FB6B6', img: '/demo/abaya-kimono-turquoise.webp' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/abaya-papillon-rose.webp' },
     ],
   },
   {
@@ -111,9 +111,9 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'عباية خفيفة من قماش النشيدة المتنفّس، مثالية لأمسيات رمضان والعشاء. قصّة انسيابية وتطريز رفيع وسهلة الغسل 🇦🇪.',
     price_dzd: 11900, old_price_dzd: 14900,
     colors: [
-      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/sabr-noir.svg' },
-      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/sabr-argent.svg' },
-      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/sabr-rubis.svg' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/abaya-royale-noir.webp' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/abaya-soiree-argent.webp' },
+      { name_fr: 'Rubis', name_ar: 'ياقوتي', hex: '#9B1B30', img: '/demo/abaya-kimono-rubis.webp' },
     ],
   },
   {
@@ -123,10 +123,10 @@ const DEMO_PRODUCTS: DemoProduct[] = [
     description_ar: 'عباية سهرة فاخرة بلمسة ساتان متوهجة وتفاصيل ذهبية وقصّة محتضنة. القطعة للحفلات والمناسبات الكبرى، صُنعت في الإمارات 🇦🇪.',
     price_dzd: 18900, old_price_dzd: 25200,
     colors: [
-      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/dunar-noir.svg' },
-      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/dunar-argent.svg' },
-      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/dunar-emeraude.svg' },
-      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/dunar-rose.svg' },
+      { name_fr: 'Noir', name_ar: 'أسود', hex: '#0B0B0B', img: '/demo/abaya-soiree-noir.webp' },
+      { name_fr: 'Argent', name_ar: 'فضي', hex: '#C7CBD1', img: '/demo/abaya-soiree-argent.webp' },
+      { name_fr: 'Émeraude', name_ar: 'زمردي', hex: '#0F6B4F', img: '/demo/abaya-royale-emeraude.webp' },
+      { name_fr: 'Rose', name_ar: 'وردي', hex: '#E39AA8', img: '/demo/abaya-papillon-rose.webp' },
     ],
   },
 ];
