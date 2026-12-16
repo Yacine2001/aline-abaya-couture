@@ -10,11 +10,8 @@ const WILAYA_MAX = 58;
 
 // Rate-limit safety: one request at a time, ≥450 ms apart, quota-aware back-off.
 const YALIDINE_MIN_INTERVAL_MS = 450;
-const YALIDINE_MAX_PAGES = 50;
 /** Paused before any subsequent call when `second-quota-left` is ≤ 1. */
 const SECOND_QUOTA_PAUSE_MS = 1200;
-/** Pause between /v1/communes/ pages (page_size=1000). */
-const COMMUNES_PAGE_PAUSE_MS = 1100;
 const RATE_LIMITED_RETRY_SECONDS = 60;
 
 /** Timestamp of the most recent Yalidine request (module scope → shared per isolate). */
@@ -27,16 +24,23 @@ type Quotas = {
   day_quota_left: number | null;
 };
 
+/** Commune entry extracted from a /v1/fees/ `per_commune` record. */
+type FeesCommuneEntry = { id: string | number; name: string; home_fee: number | null; desk_fee: number | null };
+/** Commune entry from the /v1/communes/ fallback endpoint. */
 type CommuneEntry = { id: string | number; name: string; wilaya_id: number; has_stop_desk: boolean; is_deliverable: boolean };
 type CenterEntry = { center_id: string; name_fr: string; name_ar: string; commune_name: string; address: string; wilaya_id: number };
 type FeeEntry = { home: number | null; desk: number | null };
 
-/** Structured rate-limit outcome — converted to `{ ok: false, rate_limited: true, … }` by POST(). */
+/**
+ * Structured rate-limit outcome carrying an exact diagnostic message, e.g.
+ * `Limite Yalidine sur /v1/centers (minute-quota-left: 0, hour-quota-left: 41)`,
+ * so a 1-minute cooldown is distinguishable from an hourly quota exhaustion.
+ */
 class YalidineRateLimitedError extends Error {
   readonly url: string;
   readonly quotas: Quotas;
   constructor(url: string, quotas: Quotas) {
-    super('Yalidine rate limit reached');
+    super(rateLimitMessage(url, quotas));
     this.name = 'YalidineRateLimitedError';
     this.url = url;
     this.quotas = quotas;
@@ -53,6 +57,17 @@ class SyncDbError extends Error {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Exact endpoint path + minute/hour quota values for the JSON error response. */
+function rateLimitMessage(url: string, quotas: Quotas): string {
+  let path = url;
+  try {
+    path = new URL(url).pathname.replace(/\/$/, '') || '/';
+  } catch {
+    // keep the raw URL when it cannot be parsed
+  }
+  return `Limite Yalidine sur ${path} (minute-quota-left: ${quotas.minute_quota_left ?? 'n/a'}, hour-quota-left: ${quotas.hour_quota_left ?? 'n/a'})`;
 }
 
 /**
@@ -80,9 +95,10 @@ function readQuotas(res: Response): Quotas {
  * - Enforces a minimum 450 ms gap between consecutive requests.
  * - After EVERY response the quota headers are read: if `second-quota-left` is
  *   ≤ 1 the helper sleeps 1200 ms before any subsequent call.
- * - If `minute-quota-left` is 0, or Yalidine answers HTTP 429, it logs the exact
- *   endpoint URL + quota headers and throws YalidineRateLimitedError, which POST()
- *   turns into `{ ok: false, rate_limited: true, retry_in_seconds: 60, quotas }`.
+ * - HTTP 429 (or `minute-quota-left` = 0) → logs the exact endpoint URL + quota
+ *   headers server-side and throws YalidineRateLimitedError, which POST() turns
+ *   into `{ ok: false, rate_limited: true, retry_in_seconds: 60, quotas, error }`
+ *   where `error` pinpoints the endpoint and the minute/hour quota values.
  */
 async function yalidineFetch(url: string, headers: Record<string, string>): Promise<Response> {
   const gap = lastYalidineRequestAt + YALIDINE_MIN_INTERVAL_MS - Date.now();
@@ -121,31 +137,17 @@ function nextPageUrl(payload: unknown): string | null {
   return `${YALIDINE_BASE}${next.startsWith('/') ? '' : '/'}${next}`;
 }
 
-type FetchPagesOptions = { label: string; lenientStatuses?: number[]; pauseBetweenPagesMs?: number };
-
-/**
- * Bulk pagination: GET `url`, then follow `links.next` sequentially while
- * `has_more` is true — strictly one request at a time through yalidineFetch.
- */
-async function fetchAllPages(url: string, headers: Record<string, string>, options: FetchPagesOptions): Promise<unknown[]> {
-  const payloads: unknown[] = [];
-  let nextUrl: string | null = url;
-  let pages = 0;
-  while (nextUrl && pages < YALIDINE_MAX_PAGES) {
-    const res = await yalidineFetch(nextUrl, headers);
-    if (!res.ok) {
-      // Endpoint rejected on the first page (e.g. plan requires a filter) → treat as "no data".
-      if (pages === 0 && options.lenientStatuses?.includes(res.status)) return payloads;
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Yalidine ${options.label} request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
-    }
-    const payload: unknown = await res.json().catch(() => null);
-    payloads.push(payload);
-    pages += 1;
-    nextUrl = nextPageUrl(payload);
-    if (nextUrl && options.pauseBetweenPagesMs) await sleep(options.pauseBetweenPagesMs);
+/** Page number to request next, or null when the payload has no further page. */
+function nextPageNumber(payload: unknown, currentPage: number): number | null {
+  const next = nextPageUrl(payload);
+  if (!next) return null;
+  try {
+    const parsed = Number(new URL(next).searchParams.get('page'));
+    if (Number.isFinite(parsed) && parsed >= 1) return Math.floor(parsed);
+  } catch {
+    // fall through to currentPage + 1
   }
-  return payloads;
+  return currentPage + 1;
 }
 
 /** Yalidine returns a JSON array, an object keyed by record id, or a paginated `{ data: [...] }` envelope. */
@@ -201,18 +203,19 @@ function extractFees(rec: Record<string, unknown>): FeeEntry {
 }
 
 /**
- * Commune list embedded in a /v1/fees/ wilaya record's `per_commune` — extracted
- * at the same time as the tariffs (array or id-keyed object of commune entries).
+ * Commune entries embedded in a /v1/fees/ wilaya record's `per_commune`,
+ * extracted in the SAME pass as the tariffs (the single-call path):
+ * `{ id: commune_id, name: commune_name, home_fee: express_home, desk_fee: express_desk }`.
  */
-function communesFromPerCommune(perCommune: unknown, wilayaId: number): CommuneEntry[] {
+function communesFromPerCommune(perCommune: unknown): FeesCommuneEntry[] {
   const pairs: [string | null, Record<string, unknown>][] = Array.isArray(perCommune)
     ? perCommune.filter((v): v is Record<string, unknown> => !!v && typeof v === 'object').map((v) => [null, v])
     : perCommune && typeof perCommune === 'object'
       ? Object.entries(perCommune).filter(([, v]) => !!v && typeof v === 'object') as [string, Record<string, unknown>][]
       : [];
-  const out: CommuneEntry[] = [];
+  const out: FeesCommuneEntry[] = [];
   for (const [key, e] of pairs) {
-    const rawName = e.name ?? e.commune_name ?? e.commune;
+    const rawName = e.commune_name ?? e.name;
     const name = typeof rawName === 'string' ? rawName.trim() : '';
     const rawId = e.commune_id ?? e.id ?? key;
     const id = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null;
@@ -220,23 +223,20 @@ function communesFromPerCommune(perCommune: unknown, wilayaId: number): CommuneE
     out.push({
       id,
       name,
-      wilaya_id: wilayaId,
-      has_stop_desk: Boolean(e.has_stop_desk ?? e.is_stopdesk),
-      is_deliverable: e.is_deliverable === undefined ? true : Boolean(e.is_deliverable),
+      home_fee: toNumber(e.express_home ?? e.home_fee),
+      desk_fee: toNumber(e.express_desk ?? e.desk_fee),
     });
   }
   return out;
 }
 
 /**
- * Walks /v1/fees/ payloads into a wilaya_id → fees map (and, when present, a
- * wilaya_id → communes map extracted from `per_commune`). Accepts:
- *   - an array of wilaya objects,
- *   - an object keyed by wilaya id (`{ "16": { … } }`),
- *   - a paginated envelope `{ data: [...] }`,
- *   - a single wilaya object.
+ * Walks a /v1/fees/ payload into a wilaya_id → fees map (and, when `per_commune`
+ * is present, a wilaya_id → communes map). Accepts an array of wilaya objects,
+ * an object keyed by wilaya id, a paginated `{ data: [...] }` envelope, or a
+ * single wilaya object.
  */
-function collectFees(data: unknown, outFees: Map<number, FeeEntry>, outCommunes?: Map<number, CommuneEntry[]>, keyHint?: number): void {
+function collectFees(data: unknown, outFees: Map<number, FeeEntry>, outCommunes?: Map<number, FeesCommuneEntry[]>, keyHint?: number): void {
   if (!data || typeof data !== 'object') return;
   if (Array.isArray(data)) {
     data.forEach((item) => collectFees(item, outFees, outCommunes));
@@ -251,7 +251,7 @@ function collectFees(data: unknown, outFees: Map<number, FeeEntry>, outCommunes?
     if (Number.isFinite(id) && id >= WILAYA_MIN && id <= WILAYA_MAX) {
       outFees.set(id, extractFees(rec));
       if (outCommunes && rec.per_commune != null) {
-        const list = communesFromPerCommune(rec.per_commune, id);
+        const list = communesFromPerCommune(rec.per_commune);
         if (list.length > 0) outCommunes.set(id, list);
       }
     }
@@ -261,6 +261,19 @@ function collectFees(data: unknown, outFees: Map<number, FeeEntry>, outCommunes?
     const parsedKey = Number(k);
     collectFees(child, outFees, outCommunes, Number.isFinite(parsedKey) ? parsedKey : undefined);
   }
+}
+
+/**
+ * Merge a page's entries into the stored list, keyed by `idField`: existing
+ * entries whose id appears on this page are replaced, others are kept — so a
+ * wilaya whose entries straddle two pages accumulates instead of being cut.
+ */
+function mergePageEntries(existing: unknown[], incoming: Record<string, unknown>[], idField: string): unknown[] {
+  const incomingIds = new Set(incoming.map((e) => String(e[idField] ?? '')));
+  const kept = existing.filter(
+    (e) => !(e && typeof e === 'object' && incomingIds.has(String((e as Record<string, unknown>)[idField] ?? ''))),
+  );
+  return [...kept, ...incoming];
 }
 
 export async function POST(request: Request) {
@@ -277,8 +290,16 @@ export async function POST(request: Request) {
   const { data: settings } = await supabase.from('courier_settings').select('sender_wilaya_id').eq('id', 1).maybeSingle();
   const senderWilayaId = Number(settings?.sender_wilaya_id) || 16;
 
-  const headers = { 'X-API-ID': apiId, 'X-API-TOKEN': apiToken, Accept: 'application/json' };
-  const step = new URL(request.url).searchParams.get('step');
+  const headers = {
+    'X-API-ID': apiId,
+    'X-API-TOKEN': apiToken,
+    Accept: 'application/json',
+    'User-Agent': 'AlineAbayaCouture/1.0',
+  };
+  const params = new URL(request.url).searchParams;
+  const step = params.get('step');
+  const rawPage = Number(params.get('page') ?? 1);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
 
   const selectRates = async () => {
     const { data, error } = await supabase
@@ -295,15 +316,34 @@ export async function POST(request: Request) {
     if (error) throw new SyncDbError(error.message);
   };
 
-  // Step 1 — fees: ONLY GET /v1/fees/?from_wilaya_id=N (no per-wilaya to_wilaya_id loop).
+  const stampLastSynced = async () => {
+    const { error } = await supabase
+      .from('courier_settings')
+      .update({ last_synced_at: new Date().toISOString() })
+      .eq('id', 1);
+    if (error) throw new SyncDbError(error.message);
+  };
+
+  /**
+   * Step `fees` — EXACTLY ONE Yalidine call: GET /v1/fees/?from_wilaya_id=N.
+   * Parses wilaya tariffs AND extracts per_commune entries in the same pass
+   * (fees + communes saved together). Only when per_commune is completely
+   * absent does the browser fall back to ?step=communes (1 page per request).
+   */
   const runFeesStep = async () => {
-    const payloads = await fetchAllPages(`${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}`, headers, {
-      label: 'fees',
-      lenientStatuses: [400, 404, 422],
-    });
+    const url = `${YALIDINE_BASE}/fees/?from_wilaya_id=${senderWilayaId}`;
+    const res = await yalidineFetch(url, headers);
+    let payload: unknown = null;
+    if (res.ok) {
+      payload = await res.json().catch(() => null);
+    } else if (![400, 404, 422].includes(res.status)) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Yalidine fees request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
+    }
+
     const fees = new Map<number, FeeEntry>();
-    const feesCommunes = new Map<number, CommuneEntry[]>();
-    for (const payload of payloads) collectFees(payload, fees, feesCommunes);
+    const feesCommunes = new Map<number, FeesCommuneEntry[]>();
+    if (payload) collectFees(payload, fees, feesCommunes);
 
     const rates = await selectRates();
     const rows = rates.map((r) => {
@@ -314,131 +354,157 @@ export async function POST(request: Request) {
         wilaya_code: r.wilaya_code,
         home_fee_dzd: fee?.home != null ? fee.home : Number(r.home_fee_dzd) || 0,
         stopdesk_fee_dzd: fee?.desk != null ? fee.desk : Number(r.stopdesk_fee_dzd) || 0,
-        // per_commune commune list extracted at the same time — only when present.
+        // per_commune extracted in the same pass — only replaced when present.
         communes: communeList && communeList.length > 0 ? communeList : ((r.communes as unknown[]) ?? []),
       };
     });
     await upsertRows(rows);
+
+    const communesExtracted = Array.from(feesCommunes.values()).reduce((sum, list) => sum + list.length, 0);
     return {
       step: 'fees',
       wilayas_synced: rows.length,
       fees_synced: fees.size,
-      communes_synced: Array.from(feesCommunes.values()).reduce((sum, list) => sum + list.length, 0),
+      communes_extracted: communesExtracted,
+      communes_synced: communesExtracted,
     };
   };
 
-  // Step 2 — centers: ONLY GET /v1/centers/?page_size=500, following links.next while has_more.
-  const runCentersStep = async () => {
-    const payloads = await fetchAllPages(`${YALIDINE_BASE}/centers/?page_size=500`, headers, { label: 'centers' });
-
-    const centersByWilaya = new Map<number, CenterEntry[]>();
-    for (const payload of payloads) {
-      for (const [key, value] of entries(payload)) {
-        const id = Number(value.wilaya_id ?? key);
-        if (!Number.isFinite(id) || id < WILAYA_MIN || id > WILAYA_MAX) continue;
-        const name = String(value.name_fr ?? value.name ?? '').trim();
-        const centerId = String(value.center_id ?? value.id ?? key ?? '').trim();
-        if (!name || !centerId) continue;
-        const list = centersByWilaya.get(id) ?? [];
-        list.push({
-          center_id: centerId,
-          name_fr: name,
-          name_ar: String(value.name_ar ?? value.name ?? name).trim() || name,
-          commune_name: String(value.commune_name ?? '').trim(),
-          address: String(value.address ?? '').trim(),
-          wilaya_id: id,
-        });
-        centersByWilaya.set(id, list);
-      }
-    }
-
-    const rates = await selectRates();
-    const rows = rates.map((r) => {
-      const wid = Number(r.wilaya_id ?? r.wilaya_code);
-      return {
-        wilaya_code: r.wilaya_code,
-        stopdesks: centersByWilaya.get(wid) ?? ((r.stopdesks as unknown[]) ?? []),
-      };
-    });
-    await upsertRows(rows);
-    return {
-      step: 'centers',
-      wilayas_synced: rows.length,
-      centers_synced: rows.reduce((sum, r) => sum + (Array.isArray(r.stopdesks) ? r.stopdesks.length : 0), 0),
-    };
-  };
-
-  // Step 3 — communes: GET /v1/communes/?page_size=1000, links.next with 1100 ms pause
-  // between pages; stamps courier_settings.last_synced_at.
+  /**
+   * Step `communes` — ONE page per request (`?page=N`), 1 call only; the
+   * browser paces successive pages. Fallback used solely when the fees
+   * response contained no per_commune data.
+   */
   const runCommunesStep = async () => {
-    const payloads = await fetchAllPages(`${YALIDINE_BASE}/communes/?page_size=1000`, headers, {
-      label: 'communes',
-      pauseBetweenPagesMs: COMMUNES_PAGE_PAUSE_MS,
-    });
+    const res = await yalidineFetch(`${YALIDINE_BASE}/communes/?page_size=1000&page=${page}`, headers);
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Yalidine communes request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
+    }
+    const payload: unknown = await res.json().catch(() => null);
 
     const communesByWilaya = new Map<number, CommuneEntry[]>();
-    for (const payload of payloads) {
-      for (const [key, value] of entries(payload)) {
-        const id = Number(value.wilaya_id ?? key);
-        if (!Number.isFinite(id) || id < WILAYA_MIN || id > WILAYA_MAX) continue;
-        const name = String(value.name ?? '').trim();
-        if (!name) continue;
-        const list = communesByWilaya.get(id) ?? [];
-        list.push({
-          id: (value.id ?? key ?? list.length + 1) as string | number,
-          name,
-          wilaya_id: id,
-          has_stop_desk: Boolean(value.has_stop_desk),
-          is_deliverable: value.is_deliverable === undefined ? true : Boolean(value.is_deliverable),
-        });
-        communesByWilaya.set(id, list);
-      }
+    for (const [key, value] of entries(payload)) {
+      const id = Number(value.wilaya_id ?? key);
+      if (!Number.isFinite(id) || id < WILAYA_MIN || id > WILAYA_MAX) continue;
+      const name = String(value.name ?? '').trim();
+      if (!name) continue;
+      const list = communesByWilaya.get(id) ?? [];
+      list.push({
+        id: (value.id ?? key ?? list.length + 1) as string | number,
+        name,
+        wilaya_id: id,
+        has_stop_desk: Boolean(value.has_stop_desk),
+        is_deliverable: value.is_deliverable === undefined ? true : Boolean(value.is_deliverable),
+      });
+      communesByWilaya.set(id, list);
     }
 
     const rates = await selectRates();
-    const rows = rates.map((r) => {
+    const stored = new Map<string, unknown[]>();
+    const rows: Record<string, unknown>[] = [];
+    for (const r of rates) {
       const wid = Number(r.wilaya_id ?? r.wilaya_code);
-      return {
-        wilaya_code: r.wilaya_code,
-        communes: communesByWilaya.get(wid) ?? ((r.communes as unknown[]) ?? []),
-      };
-    });
+      const pageList = communesByWilaya.get(wid);
+      if (!pageList || pageList.length === 0) continue;
+      const merged = mergePageEntries((r.communes as unknown[]) ?? [], pageList, 'id');
+      stored.set(String(r.wilaya_code), merged);
+      rows.push({ wilaya_code: r.wilaya_code, communes: merged });
+    }
     await upsertRows(rows);
 
-    const { error: settingsError } = await supabase
-      .from('courier_settings')
-      .update({ last_synced_at: new Date().toISOString() })
-      .eq('id', 1);
-    if (settingsError) throw new SyncDbError(settingsError.message);
+    const communesSynced = rates.reduce(
+      (sum, r) => sum + (stored.get(String(r.wilaya_code)) ?? ((r.communes as unknown[]) ?? []) as unknown[]).length,
+      0,
+    );
+    return { step: 'communes', page, next_page: nextPageNumber(payload, page), communes_synced: communesSynced };
+  };
 
-    return {
-      step: 'communes',
-      wilayas_synced: rows.length,
-      communes_synced: rows.reduce((sum, r) => sum + (Array.isArray(r.communes) ? r.communes.length : 0), 0),
-    };
+  /**
+   * Step `centers` — ONE page per request (`?step=centers&page=N`, page_size=500),
+   * 1 call only; returns `{ ok: true, next_page }` when has_more so the browser
+   * paces pages with a 1500 ms delay. Stamps last_synced_at.
+   */
+  const runCentersStep = async () => {
+    const res = await yalidineFetch(`${YALIDINE_BASE}/centers/?page_size=500&page=${page}`, headers);
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Yalidine centers request failed (HTTP ${res.status}).${detail ? ` ${detail.slice(0, 160)}` : ''}`);
+    }
+    const payload: unknown = await res.json().catch(() => null);
+
+    const centersByWilaya = new Map<number, CenterEntry[]>();
+    for (const [key, value] of entries(payload)) {
+      const id = Number(value.wilaya_id ?? key);
+      if (!Number.isFinite(id) || id < WILAYA_MIN || id > WILAYA_MAX) continue;
+      const name = String(value.name_fr ?? value.name ?? '').trim();
+      const centerId = String(value.center_id ?? value.id ?? key ?? '').trim();
+      if (!name || !centerId) continue;
+      const list = centersByWilaya.get(id) ?? [];
+      list.push({
+        center_id: centerId,
+        name_fr: name,
+        name_ar: String(value.name_ar ?? value.name ?? name).trim() || name,
+        commune_name: String(value.commune_name ?? '').trim(),
+        address: String(value.address ?? '').trim(),
+        wilaya_id: id,
+      });
+      centersByWilaya.set(id, list);
+    }
+
+    const rates = await selectRates();
+    const stored = new Map<string, unknown[]>();
+    const rows: Record<string, unknown>[] = [];
+    for (const r of rates) {
+      const wid = Number(r.wilaya_id ?? r.wilaya_code);
+      const pageList = centersByWilaya.get(wid);
+      if (!pageList || pageList.length === 0) continue;
+      const merged = mergePageEntries((r.stopdesks as unknown[]) ?? [], pageList, 'center_id');
+      stored.set(String(r.wilaya_code), merged);
+      rows.push({ wilaya_code: r.wilaya_code, stopdesks: merged });
+    }
+    await upsertRows(rows);
+    await stampLastSynced();
+
+    const centersSynced = rates.reduce(
+      (sum, r) => sum + (stored.get(String(r.wilaya_code)) ?? ((r.stopdesks as unknown[]) ?? []) as unknown[]).length,
+      0,
+    );
+    return { step: 'centers', page, next_page: nextPageNumber(payload, page), centers_synced: centersSynced };
   };
 
   try {
     if (step === 'fees') return NextResponse.json({ ok: true, ...(await runFeesStep()) });
-    if (step === 'centers') return NextResponse.json({ ok: true, ...(await runCentersStep()) });
     if (step === 'communes') return NextResponse.json({ ok: true, ...(await runCommunesStep()) });
+    if (step === 'centers') return NextResponse.json({ ok: true, ...(await runCentersStep()) });
     if (step) {
-      return NextResponse.json({ ok: false, error: `Unknown step "${step}". Use ?step=fees, ?step=centers or ?step=communes.` }, { status: 400 });
+      return NextResponse.json({ ok: false, error: `Unknown step "${step}". Use ?step=fees, ?step=communes or ?step=centers.` }, { status: 400 });
     }
-    // No step → all three sequentially (single-shot compatibility).
-    await runFeesStep();
+    // No step → fees (1 call) + communes page 1 only if per_commune was absent + centers page 1 (compat).
+    const fees = await runFeesStep();
+    let communesSynced = fees.communes_extracted;
+    if (communesSynced === 0) {
+      const communes = await runCommunesStep();
+      communesSynced = communes.communes_synced;
+    }
     const centers = await runCentersStep();
-    const communes = await runCommunesStep();
     return NextResponse.json({
       ok: true,
-      wilayas_synced: communes.wilayas_synced,
-      communes_synced: communes.communes_synced,
+      wilayas_synced: fees.wilayas_synced,
+      communes_synced: communesSynced,
       centers_synced: centers.centers_synced,
     });
   } catch (error) {
     if (error instanceof YalidineRateLimitedError) {
+      // Structured rate-limit response: exact endpoint path + minute/hour quota values.
       return NextResponse.json(
-        { ok: false, rate_limited: true, retry_in_seconds: RATE_LIMITED_RETRY_SECONDS, quotas: error.quotas },
+        {
+          ok: false,
+          rate_limited: true,
+          retry_in_seconds: RATE_LIMITED_RETRY_SECONDS,
+          quotas: error.quotas,
+          error: error.message,
+        },
         { status: 429 },
       );
     }

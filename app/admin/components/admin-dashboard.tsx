@@ -280,47 +280,88 @@ export default function AdminDashboard() {
     flash('Tarifs des 58 wilayas enregistrés.');
   };
 
-  const fetchYalidineStep = async (step: string) => {
-    const res = await fetch(`/api/yalidine/sync?step=${step}`, { method: 'POST' });
-    return res.json().catch(() => null) as Promise<{
-      ok?: boolean; rate_limited?: boolean; retry_in_seconds?: number; error?: string;
-      wilayas_synced?: number; fees_synced?: number; communes_synced?: number; centers_synced?: number;
-    } | null>;
+  const fetchYalidineStep = async (step: string, page?: number) => {
+    let retries = 0;
+    for (;;) {
+      const res = await fetch(`/api/yalidine/sync?step=${step}${page ? `&page=${page}` : ''}`, { method: 'POST' });
+      const data = await res.json().catch(() => null) as {
+        ok?: boolean; rate_limited?: boolean; retry_in_seconds?: number; error?: string;
+        quotas?: { second_quota_left?: number | null; minute_quota_left?: number | null; hour_quota_left?: number | null; day_quota_left?: number | null };
+        wilayas_synced?: number; fees_synced?: number; communes_extracted?: number; communes_synced?: number; centers_synced?: number;
+        next_page?: number | null;
+      } | null;
+      if (data?.rate_limited) {
+        const wait = data.retry_in_seconds ?? 60;
+        const hourLeft = data.quotas?.hour_quota_left ?? null;
+        const dayLeft = data.quotas?.day_quota_left ?? null;
+        // Hour/day quota exhausted → waiting 60 s is pointless: surface the exact
+        // endpoint + quota diagnostic (e.g. "Limite Yalidine sur /v1/centers (…)").
+        if (hourLeft === 0 || dayLeft === 0 || retries >= 5) {
+          throw new Error(data.error ?? `Limite de requêtes Yalidine atteinte — réessayez dans ${wait} s.`);
+        }
+        retries += 1;
+        for (let s = wait; s > 0; s--) {
+          setSyncLabel(`Limite Yalidine — nouvelle tentative dans ${s} s...`);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        continue; // same step & page after the 1-minute cooldown
+      }
+      if (!data?.ok) throw new Error(data?.error ?? `Étape ${step} impossible.`);
+      return data;
+    }
   };
 
   const syncYalidine = async () => {
     setSyncingYalidine(true);
-    const steps = [
-      { step: 'fees', label: '1/3 Synchronisation des tarifs...' },
-      { step: 'centers', label: '2/3 Synchronisation des bureaux Stop Desk...' },
-      { step: 'communes', label: '3/3 Synchronisation des communes...' },
-    ];
-    let wilayas = 0; let communes = 0; let centers = 0;
     try {
-      for (const { step, label } of steps) {
-        setSyncLabel(label);
-        let data = await fetchYalidineStep(step);
-        // Quota exhausted → wait with a live countdown, then resume. Steps 1 & 2
-        // are already saved in Supabase at this point, so only step 3 re-runs.
-        let retries = 0;
-        while (data?.rate_limited) {
-          const wait = data.retry_in_seconds ?? 60;
-          if (step !== 'communes') throw new Error(`Limite de requêtes Yalidine atteinte — réessayez dans ${wait} s.`);
-          retries += 1;
-          if (retries > 5) throw new Error(`Limite de requêtes Yalidine atteinte — réessayez dans ${wait} s.`);
-          for (let s = wait; s > 0; s--) {
-            setSyncLabel(`3/3 Synchronisation des communes... (nouvelle tentative dans ${s} s)`);
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-          }
-          setSyncLabel(label);
-          data = await fetchYalidineStep(step);
+      // 1) Tarifs + communes officielles : UNE seule requête Yalidine.
+      setSyncLabel('Synchronisation des tarifs (1 requête)...');
+      const fees = await fetchYalidineStep('fees');
+      const wilayas = fees.wilayas_synced ?? 58;
+      let communes = fees.communes_extracted ?? 0;
+      let centers = 0;
+
+      // 2) Repli /v1/communes/ uniquement si per_commune était absent — 1 page par requête.
+      if (communes === 0) {
+        let page = 1;
+        while (page <= 100) {
+          setSyncLabel(`Synchronisation des communes — page ${page}...`);
+          const data = await fetchYalidineStep('communes', page);
+          communes = data.communes_synced ?? communes;
+          if (!data.next_page) break;
+          page = data.next_page;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
         }
-        if (!data?.ok) throw new Error(data?.error ?? `Étape « ${label} » impossible.`);
-        wilayas = data.wilayas_synced ?? wilayas;
-        communes = data.communes_synced ?? communes;
-        centers = data.centers_synced ?? centers;
       }
+
+      // 3) 1500 ms de pause, puis Stop Desk page par page (navigation contrôlée par le navigateur).
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      let page = 1;
+      while (page <= 100) {
+        setSyncLabel(`Synchronisation des bureaux Stop Desk — page ${page}...`);
+        const data = await fetchYalidineStep('centers', page);
+        centers = data.centers_synced ?? centers;
+        if (!data.next_page) break;
+        page = data.next_page;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+
       flash(`Synchronisé : ${wilayas} wilayas · ${communes} communes · ${centers} stop desks.`);
+      await loadData();
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Synchronisation Yalidine impossible.');
+    } finally {
+      setSyncingYalidine(false);
+      setSyncLabel(null);
+    }
+  };
+
+  const syncYalidineFeesOnly = async () => {
+    setSyncingYalidine(true);
+    setSyncLabel('Synchronisation des tarifs (1 requête)...');
+    try {
+      const data = await fetchYalidineStep('fees');
+      flash(`Tarifs synchronisés : ${data.wilayas_synced ?? 58} wilayas · ${data.communes_extracted ?? 0} communes.`);
       await loadData();
     } catch (e) {
       flash(e instanceof Error ? e.message : 'Synchronisation Yalidine impossible.');
@@ -408,6 +449,7 @@ export default function AdminDashboard() {
             <div className="text-[10px] leading-5 text-[#9A948A]">Dernière synchronisation Yalidine : <b className="text-[#FAF8F5]">{lastSyncedAt ? new Date(lastSyncedAt).toLocaleString('fr-FR') : 'jamais'}</b><br/><Num>{communesTotal}</Num> communes officielles · <Num>{totalDesks}</Num> stop desks stockés</div>
             <div className="flex flex-wrap gap-2">
               <button disabled={syncingYalidine} onClick={()=>void syncYalidine()} className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/60 px-4 py-2.5 text-[11px] font-bold text-[#D4AF37] transition hover:bg-[#D4AF37]/10 disabled:opacity-50"><RefreshCw size={14} className={syncingYalidine ? 'animate-spin' : ''}/>{syncingYalidine?(syncLabel??'Synchronisation…'):'Synchroniser avec Yalidine'}</button>
+              <button disabled={syncingYalidine} onClick={()=>void syncYalidineFeesOnly()} className="flex items-center gap-2 rounded-lg border border-[#2A2A2A] px-4 py-2.5 text-[11px] font-bold text-[#9A948A] transition hover:border-[#D4AF37]/60 hover:text-[#D4AF37] disabled:opacity-50">Synchroniser les tarifs uniquement (1 requête)</button>
               <button disabled={savingCourier} onClick={()=>void saveCourier()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingCourier?'Enregistrement…':'Enregistrer les paramètres'}</button>
             </div>
           </div>
