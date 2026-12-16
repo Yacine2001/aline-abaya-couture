@@ -5,14 +5,14 @@ import { useRouter } from 'next/navigation';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { WILAYAS } from '@/lib/admin/wilayas';
 import { ImageUpload } from './image-upload';
-import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, Check, ChevronDown, CircleDollarSign, ClipboardList, Image as ImageIcon, LogOut, MapPinned, Package, Pencil, Plus, Search, ShieldCheck, Sparkles, Tag, Trash2, Truck, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, Check, ChevronDown, CircleDollarSign, ClipboardList, Image as ImageIcon, LogOut, MapPinned, Package, Pencil, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Tag, Trash2, Truck, X } from 'lucide-react';
 
 type Status = 'pending' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled';
 type DbOrder = { id: string; order_number: number; customer_name: string; phone?: string; customer_phone?: string; wilaya_code: number; wilaya_id?: number | null; wilaya_name?: string; commune: string; address?: string | null; delivery_type: 'home'|'desk'|'stopdesk'; stopdesk_id?: string | null; stopdesk_name?: string | null; items: any; subtotal_dzd: number; shipping_dzd: number; shipping_fee_dzd?: number | null; total_dzd: number; status: string; tracking_code?: string | null; tracking_number?: string | null; bordereau_url?: string | null; courier_status?: string | null; created_at: string };
 type DbProduct = { id: string; title_fr: string; title_ar: string; description_fr: string; description_ar: string; price_dzd: number; original_price_dzd?: number | null; old_price_dzd?: number | null; category_id: string; sizes: string[]; colors?: any[]; color_variants?: any[]; in_stock: boolean; created_at: string };
 type DbBanner = { id: string; image_url: string; title_fr: string; title_ar: string; subtitle_fr?: string; subtitle_ar?: string; link_url?: string; link_slug?: string; is_active: boolean };
 type Category = { id: string; name_fr: string; name_ar: string; slug: string; sort_order?: number; is_active: boolean };
-type DbRate = { wilaya_code: number; wilaya_id?: number | null; wilaya_name_fr: string; wilaya_name_ar: string; home_price_dzd: number; desk_price_dzd: number; home_fee_dzd?: number; stopdesk_fee_dzd?: number; stopdesks?: { center_id?: string; name_fr?: string; name_ar?: string; commune_name?: string }[]; is_active: boolean };
+type DbRate = { wilaya_code: number; wilaya_id?: number | null; wilaya_name_fr: string; wilaya_name_ar: string; home_price_dzd: number; desk_price_dzd: number; home_fee_dzd?: number; stopdesk_fee_dzd?: number; stopdesks?: { center_id?: string; name_fr?: string; name_ar?: string; commune_name?: string; address?: string }[]; communes?: { name?: string; has_stop_desk?: boolean; is_deliverable?: boolean }[]; is_active: boolean };
 type Tab = 'orders'|'categories'|'catalog'|'banners'|'shipping';
 type Range = 'today'|'yesterday'|'7days'|'month'|'custom';
 type ColorForm = { name_fr: string; name_ar: string; hex: string; images: string };
@@ -166,6 +166,9 @@ export default function AdminDashboard() {
   const [rateSearch, setRateSearch] = useState('');
   const [ratesDirty, setRatesDirty] = useState(false);
   const [courierDraft, setCourierDraft] = useState({ active_courier: 'manual', sender_wilaya_id: '16', threshold: '' });
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncingYalidine, setSyncingYalidine] = useState(false);
+  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<number, { home: string; desk: string; active: boolean }>>({});
   const [supabase] = useState(() => createSupabaseBrowserClient());
 
@@ -190,6 +193,7 @@ export default function AdminDashboard() {
     setRateDrafts(drafts);
     const cs = settingsRes.data as { active_courier?: string; sender_wilaya_id?: number; free_shipping_threshold_dzd?: number | null } | null;
     setCourierDraft({ active_courier: cs?.active_courier ?? 'manual', sender_wilaya_id: String(cs?.sender_wilaya_id ?? 16), threshold: cs?.free_shipping_threshold_dzd == null ? '' : String(cs.free_shipping_threshold_dzd) });
+    setLastSyncedAt((settingsRes.data as { last_synced_at?: string | null } | null)?.last_synced_at ?? null);
     setRatesDirty(false);
     setLoading(false);
   }, [supabase]);
@@ -212,6 +216,7 @@ export default function AdminDashboard() {
     return WILAYAS.filter((w) => String(w.code).padStart(2, '0').includes(q) || w.code === Number(q) || w.fr.toLowerCase().includes(q) || w.ar.includes(rateSearch.trim()));
   }, [rateSearch]);
   const totalDesks = rates.reduce((sum, r) => sum + (r.stopdesks?.length ?? 0), 0);
+  const communesTotal = rates.reduce((sum, r) => sum + (r.communes?.length ?? 0), 0);
 
   const flash = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 3200); };
   const exportCsv = () => {
@@ -274,6 +279,42 @@ export default function AdminDashboard() {
     flash('Tarifs des 58 wilayas enregistrés.');
   };
 
+  const syncYalidine = async () => {
+    setSyncingYalidine(true);
+    try {
+      const res = await fetch('/api/yalidine/sync', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { flash(data?.error ?? 'Synchronisation Yalidine impossible.'); return; }
+      flash(`Synchronisé : ${data.wilayas_synced} wilayas · ${data.communes_synced} communes · ${data.centers_synced} stop desks.`);
+      await loadData();
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Synchronisation Yalidine impossible.');
+    } finally {
+      setSyncingYalidine(false);
+    }
+  };
+
+  const dispatchOrder = async (order: DbOrder) => {
+    setDispatchingId(order.id);
+    try {
+      const res = await fetch('/api/yalidine/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_id: order.id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { flash(data?.error ?? 'Expédition Yalidine impossible.'); return; }
+      setOrders((prev) => prev.map((x) => x.id === order.id
+        ? { ...x, tracking_code: data.tracking, bordereau_url: data.label || null, courier_provider: 'yalidine', courier_status: 'dispatched' }
+        : x));
+      flash(`Commande #${order.order_number} expédiée — tracking ${data.tracking}`);
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Expédition Yalidine impossible.');
+    } finally {
+      setDispatchingId(null);
+    }
+  };
+
   const tabs: { id:Tab; label:string; icon: typeof ClipboardList }[] = [
     { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'categories', label:'Catégories', icon:Tag }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison & Tarifs', icon:MapPinned },
   ];
@@ -307,7 +348,7 @@ export default function AdminDashboard() {
                   <td dir="ltr" style={{ unicodeBidi: 'isolate' }} className="font-bold tabular-nums">{money(Number(o.total_dzd))}</td>
                   <td className="whitespace-nowrap text-[10px]">{dateLabel(o.created_at)}</td>
                   <td><select value={statusOf(o)} onChange={(e) => void changeStatus(o, e.target.value as Status)} className={`status-select status-${statusOf(o)}`}>{statuses.map((st) => <option key={st} value={st}>{st}</option>)}</select></td>
-                  <td><button onClick={() => void deleteOrder(o)} title="Supprimer" className="rounded-lg p-2 text-[#9A948A] transition hover:bg-[#3A1B17] hover:text-[#E88F80]"><Trash2 size={15}/></button></td>
+                  <td className="whitespace-nowrap">{statusOf(o) === 'confirmed' && !o.tracking_code && <button disabled={dispatchingId === o.id} onClick={() => void dispatchOrder(o)} title="Expédier via Yalidine Express" className="me-1 inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 px-2.5 py-1.5 text-[10px] font-bold text-[#D4AF37] transition hover:bg-[#D4AF37]/10 disabled:opacity-50"><Truck size={13}/>{dispatchingId === o.id ? '…' : 'Expédier Yalidine'}</button>}{o.tracking_code && o.bordereau_url && <a href={o.bordereau_url} target="_blank" rel="noopener noreferrer" title="Imprimer le bordereau Yalidine" className="me-1 inline-flex items-center gap-1 rounded-lg border border-[#2E2E2E] px-2.5 py-1.5 text-[10px] font-bold text-[#FAF8F5] transition hover:bg-[#1C1C1C]">Imprimer Bordereau</a>}<button onClick={() => void deleteOrder(o)} title="Supprimer" className="rounded-lg p-2 text-[#9A948A] transition hover:bg-[#3A1B17] hover:text-[#E88F80]"><Trash2 size={15}/></button></td>
                 </tr>
               ))}
             </tbody></table></div>
@@ -327,7 +368,13 @@ export default function AdminDashboard() {
             <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Wilaya d’expédition</span><span className="relative block"><select className="admin-input appearance-none pe-7" value={courierDraft.sender_wilaya_id} onChange={(e)=>setCourierDraft(x=>({...x,sender_wilaya_id:e.target.value}))}>{WILAYAS.map((w)=><option key={w.code} value={w.code}>{String(w.code).padStart(2,'0')} — {w.fr}</option>)}</select><ChevronDown size={13} className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-[#9A948A]"/></span></label>
             <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Livraison gratuite à partir de (DA, optionnel)</span><input inputMode="numeric" className="admin-input" placeholder="Ex. 20000" value={courierDraft.threshold} onChange={(e)=>setCourierDraft(x=>({...x,threshold:e.target.value}))}/></label>
           </div>
-          <div className="mt-4 flex justify-end"><button disabled={savingCourier} onClick={()=>void saveCourier()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingCourier?'Enregistrement…':'Enregistrer les paramètres'}</button></div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#2A2A2A] pt-4">
+            <div className="text-[10px] leading-5 text-[#9A948A]">Dernière synchronisation Yalidine : <b className="text-[#FAF8F5]">{lastSyncedAt ? new Date(lastSyncedAt).toLocaleString('fr-FR') : 'jamais'}</b><br/><Num>{communesTotal}</Num> communes officielles · <Num>{totalDesks}</Num> stop desks stockés</div>
+            <div className="flex flex-wrap gap-2">
+              <button disabled={syncingYalidine} onClick={()=>void syncYalidine()} className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/60 px-4 py-2.5 text-[11px] font-bold text-[#D4AF37] transition hover:bg-[#D4AF37]/10 disabled:opacity-50"><RefreshCw size={14} className={syncingYalidine ? 'animate-spin' : ''}/>{syncingYalidine?'Synchronisation…':'Synchroniser avec Yalidine'}</button>
+              <button disabled={savingCourier} onClick={()=>void saveCourier()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingCourier?'Enregistrement…':'Enregistrer les paramètres'}</button>
+            </div>
+          </div>
         </div>
 
         {/* shipping_rates — 58 wilayas */}

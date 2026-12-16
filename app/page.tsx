@@ -18,8 +18,9 @@ type Product = {
 };
 type CartLine = { productId: string; variantId: string; size: string; qty: number };
 type Category = { id: string; slug: string; fr: string; ar: string };
-type Desk = { center_id: string; name_fr: string; name_ar: string; commune_name: string };
-type Rate = { id: number; code: string; fr: string; ar: string; home: number; desk: number; active: boolean; stopdesks: Desk[] };
+type Desk = { center_id: string; name_fr: string; name_ar: string; commune_name: string; address?: string };
+type Commune = { name: string; has_stop_desk: boolean; is_deliverable: boolean };
+type Rate = { id: number; code: string; fr: string; ar: string; home: number; desk: number; active: boolean; stopdesks: Desk[]; communes: Commune[] };
 type CourierSettings = { free_shipping_threshold_dzd: number | null };
 type BannerRow = { id: string; image: string; title: string; titleAr: string; sub: string; subAr: string; slug: string };
 type OrderLine = { product_id: string; title_fr: string; title_ar: string; quantity: number; unit_price_dzd: number; size: string; color_fr: string; color_ar: string };
@@ -43,6 +44,7 @@ const copy = {
     homeCard: 'Livraison à domicile', deskCard: 'Stop Desk (Bureau)', address: 'Adresse précise',
     chooseDesk: 'Choisir un bureau…', freeShip: 'Livraison gratuite', noDesk: 'Aucun bureau',
     bureau: 'Bureau / Stop Desk', deskPickup: 'Retrait au bureau',
+    chooseCommune: 'Choisir une commune…',
     total: 'Total à payer', deliveryInfo: 'Paiement à la livraison · Confirmation par téléphone',
     placeOrder: 'Commander maintenant', viaWhatsApp: 'Commander via WhatsApp',
     addToCart: 'Ajouter au panier',
@@ -80,6 +82,7 @@ const copy = {
     homeCard: 'توصيل للمنزل', deskCard: 'مكتب التوصيل', address: 'العنوان الكامل',
     chooseDesk: 'اختر المكتب…', freeShip: 'التوصيل مجاني', noDesk: 'لا يوجد مكتب',
     bureau: 'المكتب / مكتب التوصيل', deskPickup: 'الاستلام من المكتب',
+    chooseCommune: 'اختر البلدية…',
     total: 'المجموع للدفع', deliveryInfo: 'الدفع عند الاستلام · تأكيد عبر الهاتف',
     placeOrder: 'أكدي الطلب الآن', viaWhatsApp: 'الطلب عبر واتساب', addToCart: 'أضيفي إلى السلة',
     orderOk: 'تم تسجيل طلبك بنجاح. سيتصل بك فريقنا لتأكيده.',
@@ -188,6 +191,7 @@ function CodForm({ subtotal, lang, t, items, rates, settings, compact = false }:
   const activeWilaya = activeRates.find((item) => String(item.id) === wilayaId) ?? activeRates[0];
   const desks = activeWilaya?.stopdesks ?? [];
   const deskAvailable = desks.length > 0;
+  const communes = useMemo(() => [...(activeWilaya?.communes ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'fr')), [activeWilaya]);
   const selectedDesk = desks.find((d) => d.center_id === stopdeskId) ?? null;
   const freeShipping = settings?.free_shipping_threshold_dzd != null && subtotal >= settings.free_shipping_threshold_dzd;
   const shipping = freeShipping ? 0 : (activeWilaya ? (deliveryType === 'home' ? activeWilaya.home : activeWilaya.desk) : 0);
@@ -251,11 +255,11 @@ function CodForm({ subtotal, lang, t, items, rates, settings, compact = false }:
       </div>
       {deliveryType === 'home' ? (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.commune}</span><input className={field} value={commune} onChange={(e) => setCommune(e.target.value)} placeholder={t.commune} autoComplete="address-level2" /></label>
+          <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.commune}</span>{communes.length > 0 ? <span className="relative block"><select className={`${field} appearance-none`} value={communes.some((c) => c.name === commune) ? commune : ''} onChange={(e) => setCommune(e.target.value)}><option value="">{t.chooseCommune}</option>{communes.map((c) => <option key={c.name} value={c.name}>{c.name}{c.has_stop_desk ? ' · Stop Desk' : ''}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span> : <input className={field} value={commune} onChange={(e) => setCommune(e.target.value)} placeholder={t.commune} autoComplete="address-level2" />}</label>
           <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.address} *</span><input className={field} value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t.address} autoComplete="street-address" /></label>
         </div>
       ) : (
-        <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.bureau} *</span><span className="relative block"><select className={`${field} appearance-none`} value={stopdeskId} onChange={(e) => { setStopdeskId(e.target.value); const d = desks.find((x) => x.center_id === e.target.value); setCommune(d?.commune_name ?? ''); }}><option value="">{t.chooseDesk}</option>{desks.map((d) => <option key={d.center_id} value={d.center_id}>{lang === 'ar' ? d.name_ar : d.name_fr} · {d.commune_name}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span></label>
+        <label className="block"><span className="mb-1.5 block text-[11px] font-semibold text-[#9A948A]">{t.bureau} *</span><span className="relative block"><select className={`${field} appearance-none`} value={stopdeskId} onChange={(e) => { setStopdeskId(e.target.value); const d = desks.find((x) => x.center_id === e.target.value); setCommune(d?.commune_name ?? ''); }}><option value="">{t.chooseDesk}</option>{desks.map((d) => <option key={d.center_id} value={d.center_id}>{lang === 'ar' ? d.name_ar : d.name_fr} · {d.commune_name}{d.address ? ` · ${d.address}` : ''}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-[#9A948A]" /></span></label>
       )}
       <div className="rounded-xl border border-[#2A2A2A] bg-[#161616] px-4 py-3.5 text-[12px]">
         <div className="flex items-center justify-between py-1 text-[#9A948A]"><span>{t.subtotal}</span><Price className="font-bold text-[#FAF8F5]">{formatDzd(subtotal, lang)}</Price></div>
@@ -525,7 +529,8 @@ export default function Storefront() {
         home: Number(r.home_fee_dzd ?? r.home_price_dzd ?? 0),
         desk: Number(r.stopdesk_fee_dzd ?? r.desk_price_dzd ?? 0),
         active: Boolean(r.is_active),
-        stopdesks: (Array.isArray(r.stopdesks) ? r.stopdesks : []).map((d:any)=>({center_id:String(d.center_id ?? ''),name_fr:String(d.name_fr ?? ''),name_ar:String(d.name_ar ?? d.name_fr ?? ''),commune_name:String(d.commune_name ?? '')})),
+        stopdesks: (Array.isArray(r.stopdesks) ? r.stopdesks : []).map((d:any)=>({center_id:String(d.center_id ?? ''),name_fr:String(d.name_fr ?? ''),name_ar:String(d.name_ar ?? d.name_fr ?? ''),commune_name:String(d.commune_name ?? ''),address:String(d.address ?? '')})),
+        communes: (Array.isArray(r.communes) ? r.communes : []).map((c:any)=>({name:String(c?.name ?? ''),has_stop_desk:Boolean(c?.has_stop_desk),is_deliverable:c?.is_deliverable !== false})).filter((c:any)=>c.name),
       })));
       setCourier((settingsRes.data ?? null) as CourierSettings | null);
       setStoreLoading(false);
