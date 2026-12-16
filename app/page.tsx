@@ -459,7 +459,7 @@ export default function Storefront() {
       if (!client) { setStoreError(lang === 'ar' ? 'إعدادات Supabase غير موجودة. أضف عنوان المشروع ومفتاح anon.' : 'Configuration Supabase absente. Ajoutez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY.'); setStoreLoading(false); return; }
       const [productRes, categoryRes, bannerRes, rateRes] = await Promise.all([
         client.from('products').select('*').eq('in_stock', true).order('created_at', { ascending: false }),
-        client.from('categories').select('id,name_fr,name_ar,slug,sort_order').order('sort_order'),
+        client.from('categories').select('id,name_fr,name_ar,slug,sort_order,is_active').eq('is_active', true).order('sort_order'),
         client.from('banners').select('id,image_url,title_fr,title_ar,subtitle_fr,subtitle_ar,link_url,is_active').eq('is_active', true),
         client.from('shipping_rates').select('*').eq('is_active', true).order('wilaya_code'),
       ]);
