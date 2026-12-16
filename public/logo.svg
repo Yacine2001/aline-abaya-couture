@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 118" role="img" aria-label="Aline Abaya Couture">
+  <title>Aline Abaya Couture</title>
+  <text x="197" y="54" text-anchor="middle" font-family="Georgia, 'Times New Roman', 'Playfair Display', serif" font-size="46" letter-spacing="14" fill="#D4AF37">ALINE</text>
+  <g stroke="#D4AF37" stroke-width="1.1" opacity="0.9">
+    <line x1="46" y1="74" x2="172" y2="74"/>
+    <line x1="208" y1="74" x2="334" y2="74"/>
+  </g>
+  <path d="M190 68 L196 74 L190 80 L184 74 Z" fill="#D4AF37"/>
+  <text x="194" y="102" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="17" letter-spacing="8" fill="#FAF8F5">ABAYA COUTURE</text>
+</svg>
