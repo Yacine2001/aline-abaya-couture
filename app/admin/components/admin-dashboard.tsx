@@ -166,6 +166,8 @@ export default function AdminDashboard() {
   const [rateSearch, setRateSearch] = useState('');
   const [ratesDirty, setRatesDirty] = useState(false);
   const [courierDraft, setCourierDraft] = useState({ active_courier: 'manual', sender_wilaya_id: '16', threshold: '' });
+  const [pixelDraft, setPixelDraft] = useState({ meta: '', tiktok: '', enabled: true });
+  const [savingPixels, setSavingPixels] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncingYalidine, setSyncingYalidine] = useState(false);
   const [syncLabel, setSyncLabel] = useState<string | null>(null);
@@ -195,6 +197,8 @@ export default function AdminDashboard() {
     const cs = settingsRes.data as { active_courier?: string; sender_wilaya_id?: number; free_shipping_threshold_dzd?: number | null } | null;
     setCourierDraft({ active_courier: cs?.active_courier ?? 'manual', sender_wilaya_id: String(cs?.sender_wilaya_id ?? 16), threshold: cs?.free_shipping_threshold_dzd == null ? '' : String(cs.free_shipping_threshold_dzd) });
     setLastSyncedAt((settingsRes.data as { last_synced_at?: string | null } | null)?.last_synced_at ?? null);
+    const px = settingsRes.data as { meta_pixel_id?: string | null; tiktok_pixel_id?: string | null; pixel_enabled?: boolean | null } | null;
+    setPixelDraft({ meta: String(px?.meta_pixel_id ?? ''), tiktok: String(px?.tiktok_pixel_id ?? ''), enabled: px?.pixel_enabled !== false });
     setRatesDirty(false);
     setLoading(false);
   }, [supabase]);
@@ -253,6 +257,20 @@ export default function AdminDashboard() {
     setSavingCourier(false);
     if (error) { flash(error.message); return; }
     flash('Paramètres de livraison enregistrés.');
+  };
+  const savePixels = async () => {
+    if (!supabase) return;
+    setSavingPixels(true);
+    const { error } = await supabase.from('courier_settings').upsert({
+      id: 1,
+      meta_pixel_id: pixelDraft.meta.trim(),
+      tiktok_pixel_id: pixelDraft.tiktok.trim(),
+      pixel_enabled: pixelDraft.enabled,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' });
+    setSavingPixels(false);
+    if (error) { flash(error.message); return; }
+    flash('Paramètres Pixels enregistrés.');
   };
 
   const saveAllRates = async () => {
@@ -457,6 +475,25 @@ export default function AdminDashboard() {
               <button disabled={syncingYalidine} onClick={()=>void syncYalidineFeesOnly()} className="flex items-center gap-2 rounded-lg border border-[#2A2A2A] px-4 py-2.5 text-[11px] font-bold text-[#9A948A] transition hover:border-[#D4AF37]/60 hover:text-[#D4AF37] disabled:opacity-50">Synchroniser les tarifs uniquement</button>
               <button disabled={savingCourier} onClick={()=>void saveCourier()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingCourier?'Enregistrement…':'Enregistrer les paramètres'}</button>
             </div>
+          </div>
+        </div>
+
+        {/* Marketing pixels (Meta + TikTok) */}
+        <div className="admin-panel mb-5 p-4 sm:p-5">
+          <div className="mb-4 flex items-center justify-between gap-2 border-b border-[#2A2A2A] pb-3"><span className="text-[11px] font-semibold">Pixels &amp; Tracking</span><span className="rounded bg-[#1C1C1C] px-2 py-0.5 text-[9px] text-[#9A948A]">courier_settings · id 1</span></div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Meta Pixel ID</span><input inputMode="numeric" className="admin-input" placeholder="123456789012345" value={pixelDraft.meta} onChange={(e)=>setPixelDraft(x=>({...x,meta:e.target.value}))}/></label>
+            <label><span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">TikTok Pixel ID</span><input className="admin-input" placeholder="CXXXXXXXXXXXXXXXXX" value={pixelDraft.tiktok} onChange={(e)=>setPixelDraft(x=>({...x,tiktok:e.target.value}))}/></label>
+            <div>
+              <span className="mb-1.5 block text-[10px] font-semibold text-[#9A948A]">Activer le suivi Pixel</span>
+              <button type="button" role="switch" aria-checked={pixelDraft.enabled} onClick={()=>setPixelDraft(x=>({...x,enabled:!x.enabled}))} className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-3 text-[13px] font-semibold transition ${pixelDraft.enabled ? 'border-[#D4AF37]/60 bg-[#D4AF37]/10 text-[#D4AF37]' : 'border-[#2E2E2E] bg-[#0F0F0F] text-[#9A948A]'}`}>
+                <span>{pixelDraft.enabled ? 'Activé' : 'Désactivé'}</span>
+                <span className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${pixelDraft.enabled ? 'bg-[#D4AF37]' : 'bg-[#2E2E2E]'}`}><span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[#0B0B0B] transition ${pixelDraft.enabled ? 'translate-x-[18px]' : 'translate-x-1'}`}/></span>
+              </button>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end border-t border-[#2A2A2A] pt-4">
+            <button disabled={savingPixels} onClick={()=>void savePixels()} className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-[11px] font-bold text-[#0B0B0B] transition hover:bg-[#E5C454] disabled:opacity-50"><Check size={14}/>{savingPixels?'Enregistrement…':'Enregistrer les pixels'}</button>
           </div>
         </div>
 

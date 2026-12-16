@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import MarketingPixels from '@/components/MarketingPixels';
 
 export const metadata: Metadata = {
   title: 'Aline Abaya Couture — Chic Abaya Made in UAE 🇦🇪',
@@ -14,5 +15,5 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="fr"><body>{children}</body></html>;
+  return <html lang="fr"><body>{children}<MarketingPixels /></body></html>;
 }
